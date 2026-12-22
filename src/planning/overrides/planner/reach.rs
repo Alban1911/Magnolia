@@ -1,0 +1,234 @@
+//! What the installed result can load. A relocated file only reaches the game through a BIN that
+//! names it: files no loadable BIN names are left out, and files a referrer that cannot follow the
+//! move names are refused.
+
+use super::super::roles::load_condition;
+use super::super::warnings::{inert_warning, named_only_by, not_loaded_warning, unreferenced_warning};
+use super::super::{shown, unique, FileKey};
+use super::search::Named;
+use super::Planner;
+use crate::formats::wad;
+use std::collections::{HashMap, HashSet};
+
+impl Planner<'_, '_> {
+    /// Takes the files the game could not load out of the plan. `one_chunk`: the files that move only
+    /// because their stock slot also holds another file of the mod. Returns, for the relocated files,
+    /// what keeps loading the stock copy.
+    pub(super) fn leave_out_unreachable(
+        &mut self,
+        mut named: Named,
+        one_chunk: &HashSet<FileKey>,
+    ) -> HashMap<FileKey, Vec<String>> {
+        let live = self.loadable(&named.by_stock);
+        named.refusals.retain(|t, _| live[*t]);
+        let files = &self.plan.files;
+        let had_referrers: HashSet<FileKey> =
+            files.iter().filter(|f| !f.referrers.is_empty()).map(|f| f.key()).collect();
+        let kept_original = self.kept_original(&named, &live);
+        let mut out: Vec<usize> = (0..live.len()).filter(|&t| !live[t]).collect();
+        for &t in &out {
+            self.leave_out(t, &mut named, one_chunk);
+        }
+        let mut refused: Vec<(usize, Vec<String>)> = named.refusals.into_iter().collect();
+        refused.sort_unstable_by_key(|r| r.0);
+        for (t, reasons) in refused {
+            let f = &self.plan.files[t];
+            let reason = format!("{}; {}", f.why(), shown(&unique(reasons), 3, "; "));
+            self.plan.refuse(f.label.clone(), reason);
+            out.push(t);
+        }
+        self.plan.remove(&out);
+        self.refuse_unreachable(&had_referrers, &kept_original);
+        self.plan.warnings.extend(inert_warning(&self.plan.inert));
+        self.plan.warnings.extend(not_loaded_warning(&self.plan.not_loaded));
+        self.plan.warnings.extend(unreferenced_warning(&self.plan.unreferenced));
+        if self.env.allow_resize {
+            self.keep_subchunked_textures();
+        }
+        self.drop_useless_bins();
+        kept_original
+    }
+
+    /// Which files of the plan the installed game can load (by index): every file written at its own
+    /// stock slot, every stock BIN, and each relocated file named (derived names included) by another
+    /// part of the mod, by a stock BIN that loads the owner's copy (`by_stock`) or by a BIN of the mod
+    /// that can itself be loaded. A relocated BIN of the mod whose path a WAD of its own (or one of
+    /// every game) ships counts as loaded: the game opens some BINs by their own name (skins, maps),
+    /// so what they name is not known to be dead.
+    fn loadable(&self, by_stock: &HashSet<usize>) -> Vec<bool> {
+        let (env, files) = (self.env, &self.plan.files);
+        let mut by_name: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut live = vec![true; files.len()];
+        let mut loaders: Vec<usize> = Vec::new();
+        for (t, f) in files.iter().enumerate() {
+            if f.is_relocated() && f.input.is_some() {
+                let keys = self.keys_of(f);
+                live[t] = by_stock.contains(&t)
+                    || keys.iter().any(|k| env.external_refs.contains(k))
+                    || f.referrers.iter().any(|r| files[r.0].input.is_none());
+                if f.is_bin() && !live[t] {
+                    let own = load_condition(env.index, &f.wad_rel);
+                    let by_itself = keys.iter().flat_map(|&k| env.owners(k)).any(|holder| {
+                        let c = load_condition(env.index, holder);
+                        c.is_none() || c == own
+                    });
+                    if by_itself {
+                        loaders.push(t);
+                    }
+                }
+                for k in keys {
+                    by_name.entry(k).or_default().push(t);
+                }
+            }
+            if live[t] {
+                loaders.push(t);
+            }
+        }
+        let mut seen: HashSet<usize> = loaders.iter().copied().collect();
+        while let Some(j) = loaders.pop() {
+            for k in files[j].input.and_then(|i| self.bin_names.get(&i)).into_iter().flatten() {
+                for &t in by_name.get(k).into_iter().flatten().filter(|&&t| t != j) {
+                    live[t] = true;
+                    if seen.insert(t) {
+                        loaders.push(t);
+                    }
+                }
+            }
+        }
+        live
+    }
+
+    /// What keeps loading the stock copy of each file, which a relocation leaves in place: the BINs
+    /// that do not follow, and for a file that is installed the non-BIN files that name it. The same
+    /// outcome as leaving the file out, for them only: a warning, not a refusal. Silent when no
+    /// installed WAD has the original (nothing changes for them either way).
+    fn kept_original(&self, named: &Named, live: &[bool]) -> HashMap<FileKey, Vec<String>> {
+        let mut out: HashMap<FileKey, Vec<String>> = HashMap::new();
+        let fixed = named.fixed.iter().filter(|(t, _)| live[**t]);
+        for (&t, labels) in named.kept_bins.iter().chain(fixed) {
+            let f = &self.plan.files[t];
+            if self.env.installed(&self.keys_of(f)) {
+                out.entry(f.key()).or_default().extend(unique(labels.clone()));
+            }
+        }
+        out
+    }
+
+    fn searched(&self) -> String {
+        format!(
+            "searched every BIN of the {} WADs of the played game modes, and the mod's own BINs",
+            self.env.searched.len()
+        )
+    }
+
+    /// Report file `t`, which cannot stay in its own slot and nothing the game loads names.
+    fn leave_out(&mut self, t: usize, named: &mut Named, one_chunk: &HashSet<FileKey>) {
+        let f = &self.plan.files[t];
+        let (label, why) = (f.label.clone(), f.why());
+        // Not a file that had to be left out for its size.
+        if one_chunk.contains(&f.key()) {
+            let reason = format!("{why}, and no BIN that can be rewritten names it ({})", self.searched());
+            self.plan.refuse(label, reason);
+            return;
+        }
+        // Stock BINs that name it without loading this WAD's copy: in every game (their own WADs
+        // ship the path), or in the games this WAD is not part of (they stay on the stock copy).
+        let kept = unique(named.kept_bins.remove(&t).unwrap_or_default());
+        let own: Vec<String> = named.own_loaders.remove(&t).unwrap_or_default().into_iter().collect();
+        if !kept.is_empty() || !own.is_empty() {
+            let mut by = Vec::new();
+            if !own.is_empty() {
+                by.push(format!("{}, which load(s) the copy of its own WAD", shown(&own, 3, ", ")));
+            }
+            if !kept.is_empty() {
+                by.push(shown(&kept, 3, ", "));
+            }
+            let why = format!("{why}, and named only by {}", by.join("; "));
+            // The game keeps showing the original of a file this WAD has; one it does not have
+            // was never loaded from it.
+            if f.stock_entry.is_some() {
+                self.plan.unreferenced.push((label, why));
+            } else {
+                self.plan.not_loaded.push((label, why));
+            }
+            return;
+        }
+        let why = match named.fixed.remove(&t) {
+            Some(fixed) => format!("{why}; {}", named_only_by(&unique(fixed))),
+            None => why.to_string(),
+        };
+        let keys = self.keys_of(f);
+        self.skip(label, why, &keys);
+    }
+
+    /// Relocated files no BIN names (any more) are unplaceable; removing one may orphan a file it was
+    /// the only referrer of: repeat until stable.
+    fn refuse_unreachable(&mut self, had_referrers: &HashSet<FileKey>, kept_original: &HashMap<FileKey, Vec<String>>) {
+        loop {
+            let mut unreachable = self.plan.relocated();
+            unreachable.retain(|&t| self.plan.files[t].referrers.is_empty());
+            if unreachable.is_empty() {
+                return;
+            }
+            for &t in &unreachable {
+                let f = &self.plan.files[t];
+                let (key, why) = (f.key(), f.why());
+                let reason = if had_referrers.contains(&key) {
+                    format!("{why}, and every BIN that references it is itself unplaceable")
+                } else if let Some(kept) = kept_original.get(&key) {
+                    format!(
+                        "{why}, and the only BINs that name it cannot follow a move: {}: nothing in the game could load it from another path",
+                        kept[..kept.len().min(3)].join("; ")
+                    )
+                } else {
+                    format!(
+                        "{why}, and no BIN that can be rewritten names it ({}), though something names it \
+                         (a derived name such as a 2x_ variant or a bank sibling, another part of the mod, or a file only a rewrite could follow): \
+                         nothing in the game could load it from another path",
+                        self.searched()
+                    )
+                };
+                self.plan.refuse(f.label.clone(), reason);
+            }
+            self.plan.remove(&unreachable);
+        }
+    }
+
+    /// Resize fallback: when only textures whose stock slots are subchunked (type 4) are left to
+    /// relocate, they keep their default look rather than cost a container mount.
+    fn keep_subchunked_textures(&mut self) {
+        let left = self.plan.relocated();
+        let subchunked = |&t: &usize| {
+            let f = &self.plan.files[t];
+            f.kind.is_texture() && f.stock_entry.is_some_and(|e| e.typ == wad::TYPE_ZSTD_MULTI)
+        };
+        if left.is_empty() || !left.iter().all(subchunked) {
+            return;
+        }
+        for &t in &left {
+            self.plan.kept_stock.push((
+                self.plan.files[t].label.clone(),
+                "its place in the game cannot be written, so the game keeps the original".to_string(),
+            ));
+        }
+        self.plan
+            .warnings
+            .push(format!("{} texture(s) live in subchunked stock slots and kept their default look", left.len()));
+        self.plan.remove(&left);
+    }
+
+    /// Stock BINs that ended up referencing nothing relocated are not written.
+    fn drop_useless_bins(&mut self) {
+        loop {
+            let files = &self.plan.files;
+            let referrers: HashSet<usize> = files.iter().flat_map(|f| &f.referrers).map(|r| r.0).collect();
+            let useless: Vec<usize> = (0..files.len())
+                .filter(|&j| files[j].input.is_none() && !files[j].edited && !referrers.contains(&j))
+                .collect();
+            if useless.is_empty() {
+                return;
+            }
+            self.plan.remove(&useless);
+        }
+    }
+}

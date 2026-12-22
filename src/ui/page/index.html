@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="magnolia-token" content="__MAGNOLIA_TOKEN__" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magnolia</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="/style.css" rel="stylesheet" />
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <img src="/logo.png" alt="Magnolia" />
+        </div>
+        <h1>Magnolia</h1>
+      </div>
+
+      <div class="actions">
+        <button id="patcherBtn" class="btn btn-primary" title="Start or stop live patcher">
+          <span id="patcherIconWrap" style="display:inline-flex;align-items:center"></span>
+          <span id="patcherBtnText">Start Patcher</span>
+        </button>
+        <button id="themeBtn" class="btn btn-ghost btn-icon" title="Toggle theme" aria-label="Toggle theme"></button>
+        <button id="settingsBtn" class="btn btn-ghost btn-icon" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button id="folderBtn" class="btn btn-outline">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span class="label">Folder</span>
+        </button>
+        <button id="importBtn" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span class="label">Import mod</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Window (see window.rs) -->
+  <div class="window-buttons">
+    <button data-window="minimize" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M0 5.5h10"/></svg></button>
+    <button data-window="maximize" title="Maximize" aria-label="Maximize"><svg class="maximize" viewBox="0 0 10 10" fill="none" stroke="currentColor"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg><svg class="restore" viewBox="0 0 10 10" fill="none" stroke="currentColor"><rect x="0.5" y="2.5" width="7" height="7" rx="1"/><path d="M2.5 2.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/></svg></button>
+    <button data-window="close" class="close" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
+  </div>
+  <div class="window-edges">
+    <div data-edge="n"></div><div data-edge="e"></div><div data-edge="s"></div><div data-edge="w"></div>
+    <div data-edge="ne"></div><div data-edge="se"></div><div data-edge="sw"></div><div data-edge="nw"></div>
+  </div>
+
+  <div class="page">
+  <main class="container">
+    <div id="banners"></div>
+    <div id="messages"></div>
+
+    <div class="toolbar">
+      <h2>Mod library</h2>
+      <div class="toolbar-right">
+        <span id="countText" class="count-text">0 of 0 enabled</span>
+        <button id="disableAllBtn" class="btn btn-ghost btn-xs" style="display:none" title="Turn off all mods">Disable all</button>
+        <button id="reloadBtn" class="btn btn-ghost btn-xs btn-icon" title="Reload">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="filter-group" id="filterGroup"></div>
+
+    <div id="content"></div>
+  </main>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="dragOverlay" class="overlay drag-overlay">
+    <div class="drag-box">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <div style="font-size:0.88rem;font-weight:500">Drop .fantome or .modpkg files to import</div>
+    </div>
+  </div>
+
+  <!-- While mods are imported -->
+  <div id="busyOverlay" class="overlay">
+    <div class="busy-box">
+      <svg class="spin" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+      <p class="busy-title">Importing…</p>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Dialog -->
+  <div id="deleteOverlay" class="overlay">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Remove mod" tabindex="-1">
+      <div class="modal-head">
+        <h2>Remove mod?</h2>
+      </div>
+      <p style="margin:0;font-size:0.84rem;color:var(--muted-foreground)">
+        This removes <strong id="delModName" style="color:var(--foreground)"></strong> from your library.
+      </p>
+      <div class="modal-actions">
+        <button data-close class="btn btn-outline">Cancel</button>
+        <button id="delConfirm" class="btn btn-destructive">Remove</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Category of the mods just imported -->
+  <div id="categoryOverlay" class="overlay">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="categoryTitle" tabindex="-1">
+      <div class="modal-head">
+        <h2 id="categoryTitle">Choose a category</h2>
+      </div>
+      <p style="margin:0 0 0.75rem;font-size:0.84rem;color:var(--muted-foreground)">You can change it later in the mod's settings.</p>
+      <div id="newMods" class="new-mods"></div>
+      <p id="categoryError" class="error" role="alert"></p>
+      <div class="modal-actions">
+        <button data-close class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings of one mod -->
+  <div id="modOverlay" class="overlay">
+    <form id="modForm" class="modal" role="dialog" aria-modal="true" aria-label="Mod settings" tabindex="-1">
+      <div class="modal-head">
+        <h2>Mod settings</h2>
+      </div>
+      <div class="field">
+        <label for="modName">Name</label>
+        <input id="modName" class="input" type="text" maxlength="120" required pattern=".*\S.*" title="The name cannot be empty" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label for="modCategory">Category</label>
+        <select id="modCategory" class="input" style="cursor:pointer"></select>
+      </div>
+      <div class="field" id="modSkinField">
+        <label for="modSkin">Skin to replace</label>
+        <div class="input-row">
+          <input id="modSkin" class="input" type="number" min="0" max="999" step="1" required style="max-width:5rem" />
+          <span class="hint" id="modSkinHint"></span>
+        </div>
+      </div>
+      <div class="field" id="modNotesField">
+        <label>Notes</label>
+        <ul id="modNotes" class="mod-notes"></ul>
+      </div>
+      <p id="modError" class="error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" data-close class="btn btn-outline">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Settings Dialog -->
+  <div id="settingsOverlay" class="overlay">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1">
+      <div class="modal-head">
+        <h2>Settings</h2>
+        <button data-close class="btn btn-ghost btn-xs btn-icon" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="field">
+        <label for="gameDirInput">League folder</label>
+        <div class="input-row">
+          <input id="gameDirInput" class="input" type="text" placeholder="…\League of Legends\Game" title="The Game folder, with DATA\FINAL inside" />
+          <button id="browseGameDir" class="btn btn-outline">Browse</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="localeInput">Client language</label>
+        <div class="input-row">
+          <input id="localeInput" class="input" type="text" placeholder="en_US" style="max-width:6.5rem" />
+          <span class="hint">Leave blank to detect it.</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>Game modes I play <span class="tip" title="Mods are only checked against the modes you tick. In the others they may break the game.">?</span></label>
+        <div id="modesList" class="mode-list"></div>
+        <p class="hint">Turn the patcher off before playing a mode you unticked.</p>
+      </div>
+      <div class="field">
+        <label>Textures <span class="tip" title="Used only when a mod would otherwise be refused. Its card says which textures were lowered.&#10;Texture packs too large for the game are always resized to the game's own sizes.">?</span></label>
+        <div class="mode-list"><label><input id="reduceTextures" type="checkbox" /> Lower texture quality when a mod doesn't fit</label></div>
+      </div>
+      <div class="field">
+        <label>Containers <span class="tip" id="catalogTip">?</span></label>
+        <div class="input-row">
+          <button id="catalogRefresh" class="btn btn-outline">Refresh</button>
+          <div class="mode-list"><label title="Reads the list of patches on GitHub and downloads about 20 MB per patch from Riot."><input id="catalogDeep" type="checkbox" /> Also search newer patches (~20 MB each)</label></div>
+        </div>
+        <p class="hint" id="catalogNote"></p>
+      </div>
+      <p id="settingsError" class="error" role="alert"></p>
+      <div class="modal-actions">
+        <button data-close class="btn btn-outline">Cancel</button>
+        <button id="settingsSave" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

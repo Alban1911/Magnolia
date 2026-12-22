@@ -1,0 +1,123 @@
+//! Whether a file fits the stock slot it goes over, as it is or made smaller for it.
+
+use crate::formats::textures::{downscale_for_slot, lossless_shrink_for_slot, tex_to_dds};
+use crate::formats::wad::{self, TocEntry};
+use crate::game::index::GameIndex;
+use crate::packing::fit::memo::frame_len;
+use crate::packing::fit::{
+    fit, fit_slot, slow_levels, NoFit, PayloadKind, PayloadSize, SlotDims, MEASURE_LEVEL, MIN_ALIGN_BUDGET,
+    SKIPPABLE_HEADER, TIGHT_LEVEL,
+};
+use crate::packing::slotprep::{pad_to_size, prop_pad_key};
+use crate::packing::xxh3_align::prefix_budget;
+use std::borrow::Cow;
+
+/// The zstd level `data` fits `entry` at: measured at level 3, and at the tighter levels
+/// ([`fit_slot`]) when `tight`. A BIN that misses the slot by no more than what the estimate adds for
+/// padding is padded for this very slot and measured again ([`padded_bin_fit`]).
+pub(super) fn in_place_fit(data: &[u8], entry: &TocEntry, tight: bool) -> Result<i32, NoFit> {
+    let dims = SlotDims::from(entry);
+    if dims.typ != wad::TYPE_RAW && dims.typ != wad::TYPE_ZSTD {
+        return Err(NoFit::UnsupportedSlotType(dims.typ));
+    }
+    if (data.len() as u64) > dims.usz {
+        return Err(NoFit::TooLarge { len: data.len() as u64, usz: dims.usz });
+    }
+    if !tight {
+        return fit(&PayloadSize::measure(data), dims).map(|_| MEASURE_LEVEL);
+    }
+    match fit_slot(data, dims) {
+        Err(NoFit::CompressedTooLarge { need, budget }) if need - budget <= PADDING_MARGIN => {
+            padded_bin_fit(data, entry, budget).ok_or(NoFit::CompressedTooLarge { need, budget })
+        }
+        r => r.map(|(level, _)| level),
+    }
+}
+
+/// About what `fit::zstd_padding_overhead` adds to the frame of a BIN of a few hundred KB.
+const PADDING_MARGIN: u64 = 512;
+
+/// The level a BIN padded as it is written to `entry` (`prepare_for_slot`) fits `budget` at, from the
+/// size of that very frame rather than an upper bound.
+fn padded_bin_fit(data: &[u8], entry: &TocEntry, budget: u64) -> Option<i32> {
+    if entry.typ != wad::TYPE_ZSTD || PayloadKind::detect(data) != PayloadKind::Prop {
+        return None;
+    }
+    let padded = pad_to_size(data, PayloadKind::Prop, entry.usz as usize, prop_pad_key(entry.path_hash)).ok()?;
+    first_level(&padded, slow_levels(padded.len()), budget)
+}
+
+/// The first of `levels` whose zstd frame of `padded` fits `budget`.
+fn first_level(padded: &[u8], levels: &[i32], budget: u64) -> Option<i32> {
+    levels.iter().copied().find(|&level| frame_len(padded, level).is_some_and(|len| len + SKIPPABLE_HEADER <= budget))
+}
+
+/// A texture (TEX/DDS) override that does not fit its stock slot as shipped: its lossless shrink
+/// for that slot (`textures::lossless_shrink_for_slot`: opaque DXT5 -> DXT1, mips the stock entry
+/// lacks dropped; same pixels), with the level it fits at ([`in_place_fit`]), when it fits.
+pub(super) fn shrink_in_place(
+    index: &GameIndex,
+    wad_rel: &str,
+    entry: &TocEntry,
+    data: &[u8],
+) -> Option<(Vec<u8>, i32)> {
+    if !PayloadKind::detect(data).is_texture() {
+        return None;
+    }
+    // Lossless shrink (DXT5->DXT1 at most 2x, mip-strip at most 4/3x -> combined <= 2.67x)
+    // cannot possibly fit a texture more than 3x larger than the stock slot.
+    if data.len() > (entry.usz as usize).saturating_mul(3).saturating_add(256) {
+        return None;
+    }
+    let stock = index.read_entry(wad_rel, entry).ok()?;
+    let shrunk = lossless_shrink_for_slot(data, &stock)?;
+    let level = in_place_fit(&shrunk, entry, true).ok()?;
+    Some((shrunk, level))
+}
+
+/// Last-resort fallback for an oversized stock-slot texture (TEX/DDS): resize & re-encode it to
+/// match the stock texture's dimensions and format so it fits its stock slot in place.
+pub(super) fn resize_in_place(
+    index: &GameIndex,
+    wad_rel: &str,
+    entry: &TocEntry,
+    data: &[u8],
+) -> Option<(Vec<u8>, i32)> {
+    let stock = index.read_entry(wad_rel, entry).ok()?;
+    let dims = SlotDims::from(entry);
+    downscale_for_slot(data, &stock, |cand| {
+        let level = if dims.typ == wad::TYPE_ZSTD {
+            resized_fit(&cand, entry)?
+        } else {
+            fit(&PayloadSize::measure_at(&cand, MEASURE_LEVEL), dims).ok()?;
+            MEASURE_LEVEL
+        };
+        Some((cand, level))
+    })
+}
+
+/// The level a resized texture fits the type-3 slot `entry` at. Exact for this one slot: it is
+/// padded to the slot's size (as `prepare_for_slot_at_level` does) and ONE zstd frame is measured
+/// instead of 4 padded tiers up to 256 KiB. Levels 3 and 19 only: when level 19 is still short,
+/// `downscale_for_slot` halves the texture once and it fits easily at level 3, sooner than slow
+/// level 22 would tell.
+fn resized_fit(cand: &[u8], entry: &TocEntry) -> Option<i32> {
+    let usz = entry.usz as usize;
+    let budget = prefix_budget(entry.csz as usize) as u64;
+    if budget < MIN_ALIGN_BUDGET || cand.len() > usz {
+        return None;
+    }
+    let padded = if cand.len() == usz {
+        Cow::Borrowed(cand)
+    } else {
+        // A TEX cannot be padded: it is stored as its DDS conversion.
+        let mut dds =
+            if PayloadKind::detect(cand) == PayloadKind::Tex { tex_to_dds(cand).ok()? } else { cand.to_vec() };
+        if dds.len() > usz {
+            return None;
+        }
+        dds.resize(usz, 0);
+        Cow::Owned(dds)
+    };
+    first_level(&padded, &[MEASURE_LEVEL, TIGHT_LEVEL], budget)
+}

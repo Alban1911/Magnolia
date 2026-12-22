@@ -1,0 +1,851 @@
+:root {
+  --background: #fffbfc;
+  --foreground: #2d1b22;
+  --card: #ffffff;
+  --card-foreground: #2d1b22;
+  --primary: #e4839f;
+  --primary-foreground: #ffffff;
+  --secondary: #fdf1f5;
+  --secondary-foreground: #4a2533;
+  --muted: #fcf0f4;
+  --muted-foreground: #8c6876;
+  --accent: #fae4ec;
+  --accent-foreground: #3b1c28;
+  --destructive: #d64560;
+  --destructive-foreground: #ffffff;
+  --border: #f2d8e2;
+  --input: #efd0dc;
+  --ring: #e4839f;
+  --header-height: 3.5rem;
+  --warn: #b7791f;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #181215;
+  --foreground: #fdf4f7;
+  --card: #22191e;
+  --card-foreground: #fdf4f7;
+  --primary: #f2a2b8;
+  --primary-foreground: #26131a;
+  --secondary: #2e2229;
+  --secondary-foreground: #fdf4f7;
+  --muted: #291e24;
+  --muted-foreground: #b898a5;
+  --accent: #32242c;
+  --accent-foreground: #fdf4f7;
+  --destructive: #f0657d;
+  --destructive-foreground: #ffffff;
+  --border: rgba(247, 184, 200, 0.14);
+  --input: rgba(247, 184, 200, 0.22);
+  --ring: #f2a2b8;
+  --warn: #f5b041;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: var(--border);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--muted);
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Header: the title bar of the app's window, moved with the mouse like any other. */
+header {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  app-region: drag;
+}
+/* A dialog may reach over the header. */
+header button, .modal { app-region: no-drag; }
+
+/* What scrolls, below the header. */
+.page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+/* It stays put behind a dialog. */
+body:has(.overlay.open) .page { overflow: hidden; }
+
+input[type="checkbox"] { accent-color: var(--primary); width: 0.9rem; height: 0.9rem; margin: 0; flex-shrink: 0; }
+
+/* Window: the buttons and edges Windows would draw. */
+.window-buttons, .window-edges { display: none; }
+.app .window-buttons {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 80;
+  display: flex;
+  height: var(--header-height);
+}
+.app .header-inner { padding-right: calc(3 * 2.9rem + 0.75rem); }
+.window-buttons button {
+  app-region: no-drag;
+  width: 2.9rem;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s, color 0.12s;
+}
+.window-buttons button:hover { background: var(--accent); color: var(--foreground); }
+.window-buttons button.close:hover { background: #d92c42; color: #fff; }
+.window-buttons svg { width: 0.7rem; height: 0.7rem; }
+.window-buttons .restore, .maximized .window-buttons .maximize { display: none; }
+.maximized .window-buttons .restore { display: block; }
+.app:not(.maximized) .window-edges { display: block; }
+.window-edges div { position: fixed; z-index: 90; app-region: no-drag; }
+[data-edge="n"], [data-edge="s"] { left: 0; right: 0; height: 4px; cursor: ns-resize; }
+[data-edge="e"], [data-edge="w"] { top: 0; bottom: 0; width: 4px; cursor: ew-resize; }
+[data-edge="n"], [data-edge="ne"], [data-edge="nw"] { top: 0; }
+[data-edge="s"], [data-edge="se"], [data-edge="sw"] { bottom: 0; }
+[data-edge="e"], [data-edge="ne"], [data-edge="se"] { right: 0; }
+[data-edge="w"], [data-edge="nw"], [data-edge="sw"] { left: 0; }
+[data-edge="ne"], [data-edge="nw"], [data-edge="se"], [data-edge="sw"] { width: 9px; height: 9px; }
+[data-edge="ne"], [data-edge="sw"] { cursor: nesw-resize; }
+[data-edge="nw"], [data-edge="se"] { cursor: nwse-resize; }
+
+.container {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+
+.header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  height: var(--header-height);
+  padding: 0 1.5rem;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.brand-icon {
+  width: 2.2rem;
+  height: 2.2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  -webkit-user-drag: none;
+}
+
+.brand h1 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+#patcherBtn { min-width: 0; }
+#patcherBtnText { overflow: hidden; text-overflow: ellipsis; }
+/* A narrow window: icons only. */
+@media (max-width: 880px) {
+  .actions .label { display: none; }
+  .actions .btn:has(.label) { width: 2.1rem; padding: 0; flex-shrink: 0; }
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: 2.1rem;
+  padding: 0 0.85rem;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  font-family: inherit;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s, opacity 0.14s;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.btn svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex-shrink: 0;
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.btn-primary:hover { opacity: 0.9; }
+
+.btn-outline {
+  background: transparent;
+  color: var(--foreground);
+  border-color: var(--border);
+}
+.btn-outline:hover { background: var(--accent); }
+
+.btn-ghost {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.btn-ghost:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.btn-destructive {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
+.btn-destructive:hover { opacity: 0.9; }
+
+.btn-patcher-on {
+  background: rgba(63, 125, 58, 0.12);
+  color: #356e30;
+  border-color: rgba(63, 125, 58, 0.35);
+}
+.dark .btn-patcher-on {
+  background: rgba(74, 222, 128, 0.14);
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.38);
+}
+.btn-patcher-on:hover {
+  background: rgba(214, 69, 96, 0.12);
+  color: var(--destructive);
+  border-color: rgba(214, 69, 96, 0.38);
+}
+
+.btn-patcher-busy {
+  background: rgba(212, 146, 42, 0.14);
+  color: #b57718;
+  border-color: rgba(212, 146, 42, 0.38);
+}
+.dark .btn-patcher-busy {
+  color: #f5b942;
+}
+
+.btn-icon {
+  width: 2.1rem;
+  padding: 0;
+}
+
+.btn-xs {
+  height: 1.7rem;
+  padding: 0 0.55rem;
+  font-size: 0.74rem;
+  border-radius: 0.42rem;
+}
+
+.btn-xs.btn-icon {
+  width: 1.7rem;
+  padding: 0;
+}
+
+/* Main */
+main {
+  padding-top: 1.75rem;
+  padding-bottom: 3rem;
+}
+
+.banner {
+  margin-bottom: 1rem;
+  border-radius: 0.55rem;
+  padding: 0.6rem 0.85rem;
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border: 1px solid var(--border);
+}
+.banner-error {
+  border-color: color-mix(in oklch, var(--destructive) 45%, transparent);
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.banner-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--warn);
+}
+/* What was just said stays in view, wherever the list is scrolled to. */
+#messages { position: sticky; top: 0.75rem; z-index: 30; }
+#messages .banner { box-shadow: 0 0 0 1rem var(--background); }
+#messages .banner-error { background: color-mix(in oklch, var(--destructive) 12%, var(--background)); }
+#messages .banner-warn { background: color-mix(in oklch, #f59e0b 12%, var(--background)); }
+.banner p { margin: 0; }
+.banner p + p, .banner details + p { margin-top: 0.4rem; }
+.banner .btn { flex-shrink: 0; }
+summary { cursor: pointer; }
+/* What is behind a message, for who wants to know. */
+.details { margin-top: 0.2rem; font-size: 0.72rem; opacity: 0.85; }
+.details p { user-select: text; overflow-wrap: anywhere; max-height: 9rem; overflow-y: auto; }
+/* Game modes the applied mods are not safe in: stays while they are applied. */
+.banner-mode {
+  border-width: 2px;
+  border-color: color-mix(in oklch, var(--destructive) 65%, transparent);
+  background: color-mix(in oklch, var(--destructive) 16%, transparent);
+  color: var(--destructive);
+  font-size: 0.85rem;
+  align-items: flex-start;
+}
+.banner-mode strong { font-size: 0.95rem; }
+.banner-mode details { margin-top: 0.3rem; font-size: 0.75rem; }
+.mode-list { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; }
+.field .mode-list label { display: flex; align-items: center; gap: 0.35rem; margin: 0; font-weight: normal; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+
+.toolbar h2 {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.count-text {
+  font-size: 0.76rem;
+  color: var(--muted-foreground);
+  margin-right: 0.2rem;
+}
+
+.filter-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+  padding: 0.15rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  gap: 0.15rem;
+}
+
+.filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 0.25rem 0.55rem;
+  border-radius: 0.36rem;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+.filter-btn:hover { color: var(--foreground); }
+.filter-btn.active {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Cards */
+.grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+}
+
+.card {
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  /* visible: the notes popover may float past the card edge; the preview clips itself. */
+  overflow: visible;
+  position: relative;
+  transition: box-shadow 0.15s, border-color 0.15s, transform 0.15s;
+  display: flex;
+  flex-direction: column;
+}
+
+.card.enabled {
+  box-shadow: 0 0 0 2px var(--primary), 0 6px 20px -4px rgba(228, 131, 159, 0.26);
+  border-color: var(--primary);
+}
+
+.card-preview {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  width: 100%;
+  overflow: hidden;
+  border-radius: calc(0.75rem - 1px) calc(0.75rem - 1px) 0 0;
+  background: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.card-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 25%;
+  display: block;
+  -webkit-user-drag: none;
+}
+
+.card-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  color: var(--muted-foreground);
+  padding: 1rem;
+  text-align: center;
+}
+
+.card-placeholder .glyph {
+  font-size: 2.1rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--foreground);
+  opacity: 0.28;
+  text-transform: uppercase;
+}
+
+.card-badge {
+  position: absolute;
+  left: 0.55rem;
+  top: 0.55rem;
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.18rem 0.48rem;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--background) 82%, transparent);
+  color: var(--foreground);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+}
+/* Categories of the mods just imported. */
+.new-mods { display: flex; flex-direction: column; gap: 0.5rem; max-height: 50vh; overflow-y: auto; }
+.new-mod { display: flex; align-items: center; gap: 0.75rem; font-size: 0.84rem; }
+.new-mod span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-mod.earlier { font-size: 0.76rem; color: var(--muted-foreground); }
+.new-mod select { width: 11rem; flex-shrink: 0; cursor: pointer; }
+.new-mod option, #modCategory option { background: var(--card); color: var(--card-foreground); }
+
+.card-del {
+  position: absolute;
+  right: 0.5rem;
+  top: 0.5rem;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 999px;
+  border: none;
+  background: color-mix(in oklch, var(--background) 82%, transparent);
+  color: var(--foreground);
+  backdrop-filter: blur(8px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s, background-color 0.14s, color 0.14s;
+}
+.card:hover .card-del, .card-del:focus-visible { opacity: 1; }
+.card-del:hover {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+}
+.card-del svg { width: 0.95rem; height: 0.95rem; }
+
+.card-footer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.75rem;
+}
+
+.card-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.card-title {
+  font-size: 0.85rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What the user should know about the mod: a small badge below the title, the text in a popover on
+   hover / focus. The rest is in the mod's settings. */
+.card-warn-slot { display: inline-flex; flex-shrink: 0; }
+.card-warn-slot:empty { display: none; }
+.card-warn-wrap { display: inline-flex; }
+.card-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  height: 1.2rem;
+  padding: 0 0.4rem 0 0.32rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklch, var(--warn) 45%, transparent);
+  background: color-mix(in oklch, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-family: inherit;
+  font-size: 0.64rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  transition: background-color 0.14s, border-color 0.14s;
+}
+.card-warn svg { width: 0.74rem; height: 0.74rem; flex-shrink: 0; }
+.card-warn:hover,
+.card-warn-wrap:focus-within .card-warn {
+  background: color-mix(in oklch, var(--warn) 24%, transparent);
+  border-color: color-mix(in oklch, var(--warn) 70%, transparent);
+}
+.card-warn:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.card-warn.refused {
+  color: var(--destructive);
+  border-color: color-mix(in oklch, var(--destructive) 45%, transparent);
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+}
+.card-warn.refused:hover,
+.card-warn-wrap:focus-within .card-warn.refused {
+  background: color-mix(in oklch, var(--destructive) 20%, transparent);
+  border-color: color-mix(in oklch, var(--destructive) 70%, transparent);
+}
+/* Anchored to the footer (not the badge): spans the card width just above it, so it never
+   runs off the window or under a neighbouring card. */
+.card-warn-pop {
+  position: absolute;
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: calc(100% + 0.35rem);
+  margin: 0 auto;
+  max-width: 280px;
+  max-height: 15rem;
+  overflow-y: auto;
+  z-index: 40;
+  padding: 0.55rem 0.7rem 0.6rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.32), 0 2px 8px -3px rgba(0, 0, 0, 0.16);
+  font-size: 0.73rem;
+  font-weight: 400;
+  line-height: 1.42;
+  white-space: normal;
+  text-align: left;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  /* A short grace period on hide, so the pointer can move from the badge into the list. */
+  transition: opacity 0.14s ease 0.12s, transform 0.14s ease 0.12s, visibility 0s linear 0.26s;
+}
+.card-warn-wrap:hover .card-warn-pop,
+.card-warn-wrap:focus-within .card-warn-pop {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
+}
+.card-warn-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+  font-size: 0.72rem;
+  color: var(--warn);
+  margin-bottom: 0.3rem;
+}
+.card-warn-head svg { width: 0.8rem; height: 0.8rem; flex-shrink: 0; }
+.card-warn-pop ul, .mod-notes { margin: 0; padding-left: 1rem; }
+.card-warn-pop li + li, .mod-notes li + li { margin-top: 0.22rem; }
+.mod-notes { max-height: 11rem; overflow-y: auto; font-size: 0.76rem; color: var(--muted-foreground); }
+.mod-notes .refused { color: var(--destructive); }
+
+.card-sub {
+  margin-top: 0.12rem;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  min-height: 1.2rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.card-sub-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.card-gear {
+  width: 1.7rem;
+  height: 1.7rem;
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.card-gear svg { width: 0.95rem; height: 0.95rem; }
+.card-gear:hover { color: var(--foreground); }
+.banner ul { margin: 0.2rem 0 0; padding-left: 1.1rem; }
+
+.live-dot {
+  width: 0.38rem;
+  height: 0.38rem;
+  border-radius: 999px;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+/* Switch */
+.switch {
+  position: relative;
+  width: 2.25rem;
+  height: 1.25rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--input);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s;
+  padding: 0;
+}
+.switch[aria-checked="true"] {
+  background: var(--primary);
+}
+.switch-thumb {
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--background);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transform: translateX(0.1rem);
+  transition: transform 0.15s;
+}
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(1.06rem);
+}
+
+/* Empty state */
+.empty {
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  padding: 3.5rem 1.5rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+.empty h3 { margin: 0; font-size: 0.92rem; font-weight: 500; }
+.empty p { margin: 0; font-size: 0.78rem; color: var(--muted-foreground); }
+
+/* Dialogs */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in oklch, var(--background) 65%, transparent);
+  backdrop-filter: blur(6px);
+  padding: 1rem;
+}
+.overlay.open { display: flex; }
+
+.drag-overlay {
+  pointer-events: none;
+  background: color-mix(in oklch, var(--primary) 8%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.drag-box {
+  border-radius: 0.9rem;
+  background: var(--card);
+  padding: 1.75rem 2.25rem;
+  border: 2px solid color-mix(in oklch, var(--primary) 50%, transparent);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
+}
+
+.modal {
+  width: 100%;
+  max-width: 28rem;
+  max-height: 100%;
+  overflow-y: auto;
+  border-radius: 0.85rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 1.35rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
+  outline: none;
+}
+.modal .error { margin: 0; font-size: 0.78rem; color: var(--destructive); }
+.modal .error:empty { display: none; }
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+.modal-head h2 { margin: 0; font-size: 0.98rem; font-weight: 600; }
+
+.field { margin-bottom: 1rem; }
+.field label {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 500;
+  margin-bottom: 0.25rem;
+}
+.field .hint {
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  margin: 0.35rem 0 0;
+}
+/* More about a setting, on hover. */
+.tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.95rem;
+  height: 0.95rem;
+  margin-left: 0.2rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.62rem;
+  cursor: help;
+}
+.input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.input-row .hint { margin: 0; }
+.input-row > .btn { flex-shrink: 0; }
+.input-row > .mode-list { margin-left: 0.35rem; }
+.input {
+  width: 100%;
+  height: 2.1rem;
+  padding: 0 0.65rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 0.8rem;
+  outline: none;
+}
+.input:focus { border-color: var(--ring); }
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+}
+
+.busy-box {
+  border-radius: 0.85rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 1.75rem 2.4rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+  max-width: 24rem;
+}
+.busy-box p { margin: 0; }
+.busy-title { font-size: 0.88rem; font-weight: 500; }
+
+/* A word about something that went well. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  z-index: 70;
+  max-width: min(32rem, calc(100% - 2rem));
+  padding: 0.6rem 0.95rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.35);
+  font-size: 0.8rem;
+  transform: translate(-50%, 0.5rem);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.18s, transform 0.18s, visibility 0s linear 0.18s;
+}
+.toast.open { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 0.9s linear infinite; }

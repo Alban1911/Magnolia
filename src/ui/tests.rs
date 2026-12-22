@@ -1,0 +1,723 @@
+use super::checks::*;
+use super::containers::*;
+use super::http::*;
+use super::jobs::*;
+use super::library::*;
+use super::messages::*;
+use super::notes::*;
+use super::routes::*;
+use super::settings::*;
+use super::startup::*;
+use super::state::*;
+use super::view::*;
+use crate::apply::state::tests::shared::Applied;
+use crate::catalog::Catalog;
+use crate::game::livecheck::GameMode;
+use crate::planning::stack_solver::pool::SizeRefusal;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread;
+
+/// The local server only answers its own page: right Host, same Origin, launch token on API
+/// calls (thumbnails and the page itself excepted).
+#[test]
+fn requests_need_host_origin_and_token() {
+    let h = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    };
+    let ok = h(&[("host", "127.0.0.1:4242"), ("origin", "http://127.0.0.1:4242"), (TOKEN_HEADER, "tok")]);
+    assert!(request_refusal("POST", "/api/toggle", &ok, 4242, "tok").is_none());
+    assert!(request_refusal(
+        "GET",
+        "/api/state",
+        &h(&[("host", "localhost:4242"), (TOKEN_HEADER, "tok")]),
+        4242,
+        "tok"
+    )
+    .is_none());
+    // Page, logo and thumbnails need no token (an <img> cannot send it).
+    for p in ["/", "/style.css", "/app.js", "/logo.png", "/api/thumb/x"] {
+        assert!(request_refusal("GET", p, &h(&[("host", "127.0.0.1:4242")]), 4242, "tok").is_none(), "{p}");
+    }
+    // DNS rebinding (foreign Host), cross-site Origin, missing or wrong token: refused.
+    assert!(request_refusal("GET", "/", &h(&[("host", "evil.example:4242")]), 4242, "tok").is_some());
+    assert!(request_refusal("GET", "/", &h(&[]), 4242, "tok").is_some());
+    let cross = h(&[("host", "127.0.0.1:4242"), ("origin", "https://evil.example"), (TOKEN_HEADER, "tok")]);
+    assert!(request_refusal("POST", "/api/toggle", &cross, 4242, "tok").is_some());
+    assert!(request_refusal("POST", "/api/restore", &h(&[("host", "127.0.0.1:4242")]), 4242, "tok").is_some());
+    assert!(request_refusal(
+        "GET",
+        "/api/state",
+        &h(&[("host", "127.0.0.1:4242"), (TOKEN_HEADER, "nope")]),
+        4242,
+        "tok"
+    )
+    .is_some());
+    assert!(request_refusal("POST", "/api/thumb/x", &h(&[("host", "127.0.0.1:4242")]), 4242, "tok").is_some());
+    // The served page carries the token, and tokens differ per launch.
+    assert_eq!(INDEX_HTML.matches(TOKEN_PLACEHOLDER).count(), 1);
+    let (a, b) = (launch_token(), launch_token());
+    assert_eq!(a.len(), 64);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn game_mode_setting() {
+    // Settings saved before the setting existed: default (every mode played).
+    let old: UiSettings = serde_json::from_str(r#"{"game_dir":"C:/x","locale":"fr_FR"}"#).unwrap();
+    assert_eq!(old.disabled_modes, None);
+    assert!(old.disabled().is_empty());
+    // Unknown keys are ignored, "tft" and "map22" (saved before TFT was removed) included.
+    let s = UiSettings {
+        disabled_modes: Some(vec!["map453".into(), "bogus".into(), "tft".into(), "map22".into()]),
+        ..old.clone()
+    };
+    assert_eq!(s.disabled(), vec![GameMode::OtherMap(453)]);
+    let all = UiSettings { disabled_modes: Some(Vec::new()), ..old };
+    assert!(all.disabled().is_empty());
+
+    let universe = [GameMode::SummonersRift, GameMode::Aram, GameMode::Arena, GameMode::OtherMap(453)];
+    // Unticking ARAM on an install without Map453 keeps an earlier Map453 choice.
+    let no_453 = [GameMode::SummonersRift, GameMode::Aram, GameMode::Arena];
+    let d = disabled_after_choice(&no_453, &[GameMode::SummonersRift, GameMode::Arena], &[GameMode::OtherMap(453)]);
+    assert_eq!(d, vec![GameMode::Aram, GameMode::OtherMap(453)]);
+    // Ticking everything the install has: only choices outside it stay.
+    assert_eq!(disabled_after_choice(&no_453, &no_453, &[GameMode::OtherMap(453)]), vec![GameMode::OtherMap(453)]);
+    assert!(disabled_after_choice(&universe, &universe, &[GameMode::OtherMap(453)]).is_empty());
+}
+
+/// An app over an empty state folder `magnolia_ui_<name>_<pid>`, which it returns too.
+fn test_app(name: &str) -> (SharedApp, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("magnolia_ui_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let app = SharedApp {
+        catalog: RwLock::new(Arc::new(Catalog::default())),
+        catalog_note: Mutex::default(),
+        state_dir: dir.clone(),
+        home: None,
+        mods: Mutex::new(Vec::new()),
+        settings: Mutex::new(UiSettings {
+            game_dir: "C:/nowhere".into(),
+            locale: "fr_FR".into(),
+            disabled_modes: Some(vec!["map453".into()]),
+            allow_reduced_textures: false,
+        }),
+        job: Mutex::new(JobStatus::default()),
+        patcher_active: Mutex::new(false),
+        sync_pending: Mutex::new(false),
+        league_cache: Mutex::new((false, std::time::Instant::now())),
+        conditions_cache: Mutex::new(HashMap::new()),
+        files: Mutex::default(),
+        checking: Mutex::default(),
+        refused: Mutex::default(),
+        patch_notice: Mutex::new(None),
+        modes: Mutex::new(vec![GameMode::SummonersRift, GameMode::Aram, GameMode::OtherMap(453)]),
+        mode_warnings: Mutex::new(BTreeMap::new()),
+        mod_notes: Mutex::new(BTreeMap::new()),
+        token: "t".into(),
+    };
+    (app, dir)
+}
+
+/// The reduced-texture setting: on by default, saved and read back, and changing it (only then)
+/// asks for the same re-sync as the game-mode setting.
+#[test]
+fn reduced_texture_setting_is_saved_and_resyncs() {
+    let (app, dir) = test_app("reduce");
+    let pending = || std::mem::take(&mut *app.sync_pending.lock().unwrap());
+    assert_eq!(page_state(&app)["settings"]["allow_reduced_textures"], false);
+    // Never chosen: on. Turned off: stays off.
+    let read = |json: &str| serde_json::from_str::<UiSettings>(json).unwrap().allow_reduced_textures;
+    assert!(read(r#"{"game_dir":"C:/x","locale":"fr_FR"}"#));
+    assert!(!read(r#"{"game_dir":"C:/x","locale":"fr_FR","allow_reduced_textures":false}"#));
+
+    // Patcher off: saved, nothing to sync.
+    change_settings(&app, &serde_json::json!({"allow_reduced_textures": true})).unwrap();
+    assert!(!pending());
+    assert_eq!(page_state(&app)["settings"]["allow_reduced_textures"], true);
+    let saved: UiSettings = serde_json::from_slice(&fs::read(dir.join("ui_settings.json")).unwrap()).unwrap();
+    assert!(saved.allow_reduced_textures);
+    assert_eq!(
+        (saved.game_dir.as_str(), saved.locale.as_str()),
+        ("C:/nowhere", "fr_FR"),
+        "absent fields keep their value"
+    );
+    assert_eq!(saved.disabled_modes, Some(vec!["map453".to_string()]));
+
+    // Patcher on: only a change re-syncs, either way.
+    *app.patcher_active.lock().unwrap() = true;
+    for (value, sync) in [(true, false), (false, true), (false, false), (true, true)] {
+        change_settings(&app, &serde_json::json!({"allow_reduced_textures": value})).unwrap();
+        assert_eq!(pending(), sync, "set to {value}");
+    }
+    change_settings(&app, &serde_json::json!({"locale": "fr_FR"})).unwrap();
+    assert!(!pending() && app.settings.lock().unwrap().allow_reduced_textures);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The settings dialog has the toggle, fills it and sends it.
+#[test]
+fn page_has_the_reduced_texture_toggle() {
+    assert_eq!(INDEX_HTML.matches(r#"id="reduceTextures""#).count(), 1);
+    assert!(INDEX_HTML.contains("Lower texture quality when a mod doesn't fit"));
+    assert!(APP_JS.contains("getElementById('reduceTextures').checked = !!state.settings.allow_reduced_textures"));
+    assert!(APP_JS.contains("allow_reduced_textures: document.getElementById('reduceTextures').checked"));
+}
+
+/// A refusal in plain words: the setting that may lift it only for size and while it is off, the
+/// technical message apart.
+#[test]
+fn refusals_are_explained_in_plain_words() {
+    let size: anyhow::Error = SizeRefusal("3 file(s) do not fit: a.tex (needs 97 MB)".into()).into();
+    let p = cannot_install("Yone", &size.context("'Yone': cannot plan the yone skin"), false);
+    assert!(
+        p.text.starts_with("Yone can't be installed: some of its files are too big") && p.text.contains(REDUCE_SETTING),
+        "{}",
+        p.text
+    );
+    assert_eq!(p.details, "'Yone': cannot plan the yone skin: 3 file(s) do not fit: a.tex (needs 97 MB)");
+    let size: anyhow::Error = SizeRefusal("x".into()).into();
+    assert!(!cannot_install("Yone", &size, true).text.contains("Settings"), "the setting is on already");
+    // The file two mods share has the name either of them knows it by.
+    let (a, b) = (library_mod("a", Path::new("a"), true), library_mod("b", Path::new("b"), true));
+    let same = "a was turned off, because b was turned on after it and both change the same game file";
+    assert_eq!(
+        replaced(&a, &b, ["map11 (0123456789abcdef)", "map11.wad.client:data/maps/map11.bin"]),
+        format!("{same}, map11.bin.")
+    );
+    assert_eq!(replaced(&a, &b, ["0123456789abcdef", ""]), format!("{same}."));
+    assert!(does_not_fit("Yone", &size, false).text.contains("isn't enough room"));
+    for (technical, plain) in [
+        ("UNHANDLED: no unused shader slot of the game is large enough for its custom shader 'a/toon' (4 files; the game has 33 unused shaders)", "too big for the space"),
+        ("UNHANDLED: custom shader 'a/toon' is missing its PS index file (x)", "is incomplete"),
+        ("the game files could not be searched for unused shader slots", "could not read all of the game's files"),
+        ("the mod file cannot be read: cannot open x", "import it again"),
+        ("zed has no stock skin 99 (installed skin ids: 0, 1)", "skin number"),
+        ("UNHANDLED: 4 file(s) cannot be placed: a.wad.client:0123456789abcdef: no BIN names it", "left them all out"),
+    ] {
+        let p = cannot_install("Zed", &anyhow::anyhow!(technical), false);
+        assert!(p.text.contains(plain) && !p.text.contains("UNHANDLED") && !p.text.contains("Settings may"), "{}", p.text);
+        assert_eq!(p.details, technical);
+    }
+    // Messages meant to be read stay as they are; others get a sentence.
+    assert_eq!(Problem::stopped(&Plain(LEAGUE_RUNS.into()).into()), Problem::plain(LEAGUE_RUNS));
+    let p = Problem::stopped(&anyhow::anyhow!("os error 5"));
+    assert!(p.text.contains("could not be changed") && p.details == "os error 5");
+}
+
+#[test]
+fn state_lists_modes_and_hides_mode_warnings_without_applied_mods() {
+    let (app, dir) = test_app("state");
+    app.update_mode_warnings(|m| {
+        m.insert("c:/mods/a.fantome".into(), vec!["a: x: not safe in Brawl/event maps (Map453) (disabled game mode(s)): y — turn the patcher off before playing Brawl/event maps (Map453)".into()]);
+    });
+    assert!(dir.join("mode_warnings.json").is_file());
+    let st = page_state(&app);
+    let modes = st["settings"]["modes"].as_array().unwrap();
+    let played: Vec<(String, bool)> =
+        modes.iter().map(|m| (m["key"].as_str().unwrap().to_string(), m["played"].as_bool().unwrap())).collect();
+    assert_eq!(played, vec![("sr".into(), true), ("aram".into(), true), ("map453".into(), false)]);
+    // No mod applied: nothing to warn about.
+    assert!(st["mode_warnings"].as_array().unwrap().is_empty());
+    assert!(st["unsafe_modes"].as_array().unwrap().is_empty());
+
+    // An applied mod installed without some files: its card says so (the list for the tooltip).
+    let lib = |id: &str, path: &str| library_mod(id, Path::new(path), true);
+    *app.mods.lock().unwrap() = vec![lib("a", "C:/mods/A.fantome"), lib("b", "C:/mods/b.fantome")];
+    let state = serde_json::json!({
+        "applied_at_unix": 0, "mod_name": "a", "mod_path": "C:/mods/A.fantome", "champion": "", "skin_id": 0,
+        "game_dir": "C:/nowhere", "replaced_wads": [], "patched_slots": [],
+        "applied_mods": [{"mod_name": "a", "mod_path": "C:/mods/A.fantome", "champion": "", "skin_id": 0}],
+        "skipped_files": {"c:/mods/a.fantome": ["kassadin.wad.client:14876241d362902d: not referenced by any BIN and too big"]}
+    });
+    fs::write(dir.join("active_state.json"), state.to_string()).unwrap();
+    let st = page_state(&app);
+    let mods = st["mods"].as_array().unwrap();
+    assert_eq!(mods[0]["skipped"].as_array().unwrap().len(), 1);
+    assert!(mods[1]["skipped"].as_array().unwrap().is_empty(), "not applied: nothing shown");
+    // Card notes: only for applied mods, always present as an array.
+    assert!(mods[0]["warnings"].as_array().unwrap().is_empty());
+    app.update_mod_notes(|m| {
+        let notes = |s: &str| Notes { important: vec![s.into()], minor: vec![format!("minor {s}")] };
+        m.insert("c:/mods/a.fantome".into(), notes("1 note."));
+        m.insert("c:/mods/b.fantome".into(), notes("not shown"));
+    });
+    assert!(dir.join("mod_notes.json").is_file());
+    let st = page_state(&app);
+    let mods = st["mods"].as_array().unwrap();
+    assert_eq!(
+        (&mods[0]["warnings"], &mods[0]["notes"]),
+        (&serde_json::json!(["1 note."]), &serde_json::json!(["minor 1 note."]))
+    );
+    assert!(mods[1]["warnings"].as_array().unwrap().is_empty(), "not applied: nothing shown");
+    // The mod's settings are the user's choice, kept in the library file.
+    assert_eq!(st["categories"].as_array().unwrap().len(), 10);
+    let edit = |v: serde_json::Value| edit_mod(&app, &v);
+    assert!(
+        !edit(serde_json::json!({"id": "a", "name": " My mod ", "category": "loading_screen", "skin_id": 7})).unwrap()
+    );
+    // All or none: a bad value changes nothing.
+    for bad in [
+        serde_json::json!({"id": "a", "name": "x", "category": "hud"}),
+        serde_json::json!({"id": "a", "name": "x", "skin_id": 1000}),
+        serde_json::json!({"id": "a", "name": "  "}),
+        serde_json::json!({"id": "gone", "name": "x"}),
+    ] {
+        assert!(edit(bad).is_err());
+    }
+    let shown = |app: &SharedApp| page_state(app)["mods"][0].clone();
+    let m = shown(&app);
+    assert_eq!((&m["name"], &m["category"], &m["skin_id"]), (&"My mod".into(), &"loading_screen".into(), &7.into()));
+    edit(serde_json::json!({"id": "a", "category": "ui"})).unwrap();
+    assert_eq!((&shown(&app)["name"], &shown(&app)["category"]), (&"My mod".into(), &"ui".into()));
+    let saved = fs::read_to_string(dir.join("library.json")).unwrap();
+    assert!(saved.contains("\"My mod\"") && saved.contains("\"ui\""));
+    // Card notes never reach the global banner.
+    assert!(st["job"]["warnings"].as_array().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mod_warnings_are_condensed_and_deduplicated() {
+    let reloc = "3 relocated file(s) are also named by files that do not follow the move (not BINs, or BINs also loaded in games without this file): \
+            kayn.wad.client:assets/characters/kayn/hud/icons2d/kayn_passive_ass.dds is named by ui.wad.client:0123456789abcdef (luaobj), which keeps showing the original; \
+            kayn.wad.client:assets/characters/kayn/hud/icons2d/kayn_r1_primary.dds is named by ui.wad.client:0123456789abcdef (luaobj), which keeps showing the original; \
+            kayn.wad.client:assets/characters/kayn/hud/icons2d/kayn_passive_slay.dds is named by ui.wad.client:fedcba9876543210 (luaobj), which keeps showing the original";
+    let raw: Vec<String> = vec![
+        // The same note with and without its part labels.
+        format!("kayn skin: kayn skin0: {reloc}"),
+        format!("kayn skin0: {reloc}"),
+        "file overrides: 203 file(s) target paths that don't exist in this patch and nothing references them; they would have no effect and are not installed: scripts.wad.client:0123456789abcdef, scripts.wad.client:fedcba9876543210".into(),
+        "kayn skin: kayn skin0: data/characters/kayn/skins/skin0.bin links DATA/Characters/Kayn/Kayn.bin, which does not exist in this game version (no current skin dependency has the same shape)".into(),
+        "kayn skin0: data/characters/kayn/skins/skin0.bin links DATA/Shared/Old.bin, which does not exist in this game version (no current skin dependency has the same shape)".into(),
+        "kassadin skin: kassadin skin0: 2 file(s) written in place share their stored data with other paths of the same WAD (Riot stores identical files once), which change too: a.tex (1 other path(s)), b.tex (1 other path(s))".into(),
+        "file overrides: 4 archive member(s) are not mod content and are not installed: readme.txt; preview.png; x; y".into(),
+        "kayn skin0: the mod also has skin BINs for skin(s) 1, 2 (5 file(s) with what only they use); only skin0.bin is applied (choose another skin id to use another one)".into(),
+        "file overrides: 1 file(s) skipped: not referenced by any BIN and too big for (or not in) their stock slot, so the game would keep the original: kassadin.wad.client:14876241d362902d".into(),
+        "1 file(s) skipped: not referenced by any BIN and too big for (or not in) their stock slot, so the game would keep the original: kassadin.wad.client:14876241d362902d".into(),
+        "kayn skin: x: not safe in ARAM (disabled game mode(s)): y — turn the patcher off before playing ARAM".into(),
+    ];
+    let out = summarize_mod_warnings(&raw);
+    assert_eq!(
+        out.important,
+        vec![
+            "3 icon/asset(s) (kayn_passive_ass.dds, kayn_r1_primary.dds, kayn_passive_slay.dds) may keep the default look in some places (HUD scripts, the game's startup screens, or games without them).".to_string(),
+        ]
+    );
+    assert_eq!(
+        out.minor,
+        vec![
+            "203 unused file(s) from an older patch were skipped (no effect in-game).".to_string(),
+            "2 outdated skin dependency link(s) from an older patch (ignored).".to_string(),
+            "2 replaced file(s) share data with another stock path (both update together).".to_string(),
+            "4 extra non-mod file(s) in the archive were ignored.".to_string(),
+            "Also includes skin(s) 1, 2 — change the skin number in the mod's settings to use them.".to_string(),
+            "1 file(s) the game never uses were left out.".to_string(),
+        ]
+    );
+    // What a skin mod or an interface mod always says, added up over its parts; only what shows matters.
+    let out = summarize_mod_warnings(&[
+        "file overrides: 2000 oversized texture(s) were resized to match their stock slot size so they fit in place".into(),
+        "UI game_data: 108 oversized texture(s) were resized to match their stock slot size so they fit in place".into(),
+        "file overrides: 1 shared stock texture slot(s) had conflicting mod variants (kept one variant in place)".into(),
+        "file overrides: 3 texture(s) live in subchunked stock slots and kept their default look".into(),
+        "katarina skin0: 1079 file(s) not installed: only files of other WADs (other champions, other maps) name them, and those keep using the original: katarina.wad.client:0011255286603853 (not present in stock katarina.wad.client)".into(),
+        "88 file(s) are in the mod twice (as .dds and .tex, or in two WADs); the one the mod's files load is used.".into(),
+        "ezreal skin0: 1 file(s) not installed: only stock files this mod replaces use them, and they are too big for their stock slot: x.wad.client:0123456789abcdef".into(),
+    ]);
+    assert_eq!(out.important, ["3 texture(s) can't be replaced and keep their default look."]);
+    assert_eq!(
+        out.minor,
+        [
+            "2108 texture(s) were resized to the size the game has room for.",
+            "1 texture(s) the game stores only once came in several versions: one was used.",
+            "1079 file(s) meant for other champions or maps were left out.",
+            "88 file(s) are in the mod twice: the one its other files load is used.",
+            "1 file(s) nothing in the game needs any more were left out.",
+        ]
+    );
+    let out = summarize_mod_warnings(&raw);
+    // No hash walls, no part labels, nothing listed twice.
+    for line in out.important.iter().chain(&out.minor) {
+        assert!(
+            !line.contains("wad.client:") && !line.contains("skin0:") && !line.contains("file overrides:"),
+            "{line}"
+        );
+    }
+    assert_eq!(summarize_mod_warnings(&[]), Notes::default());
+    // Labels only come off the front; other notes keep their text.
+    assert_eq!(strip_part_prefixes("kayn skin: kayn skin12: also piggybacked on x"), "also piggybacked on x");
+    assert_eq!(strip_part_prefixes("UI game_data: 2 slots"), "2 slots");
+    assert_eq!(strip_part_prefixes("note: kayn skin: y"), "note: kayn skin: y");
+}
+
+/// The status line of the containers is short; the numbers are in its details.
+#[test]
+fn the_container_status_is_one_short_line() {
+    let (app, dir) = test_app("catalog_note");
+    let mut cat = Catalog::clone(&app.catalog());
+    let n = cat.wads.len();
+    cat.verified_fingerprint = String::new();
+    let note = catalog_note(&cat, &dir);
+    assert_eq!((note.text, note.details), (format!("{n} containers, not checked yet."), String::new()));
+    cat.verified_fingerprint = "16.24.8469498+branch.releases-16-24.content.release#606f".into();
+    let note = catalog_note(&cat, &dir);
+    assert_eq!((note.text, note.details), (format!("{n} containers ready for League 16.24."), String::new()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Reduced textures: one line per amount, with a few names, whatever part they came from.
+#[test]
+fn reduced_textures_are_condensed() {
+    let note = |how: &str, f: &str| format!("Texture reduced to {how} to fit: {f} (2048x2048 -> 1024x1024)");
+    let raw = vec![
+        note("half size", "assets/characters/x/a_tx_cm.tex"),
+        note("half size", "0123456789abcdef"),
+        note("half size", "assets/characters/x/b.dds"),
+        note("a quarter of its size", "assets/characters/x/c.tex"),
+        note("half size", "assets/characters/x/d.dds"),
+        note("half size", "assets/characters/x/e.dds"),
+        note("half size", "assets/characters/x/e.dds"),
+        "Texture compressed at full size to fit: assets/characters/x/f.tex (22.4 MB -> 5.6 MB)".to_string(),
+        "2 slots".to_string(),
+    ];
+    assert_eq!(
+        summarize_mod_warnings(&raw).important,
+        vec![
+            "5 textures reduced to half size to fit (a_tx_cm.tex, b.dds, d.dds +2 more).",
+            "1 texture reduced to a quarter of its size to fit (c.tex).",
+            "1 texture compressed at full size to fit (f.tex).",
+            "2 slots.",
+        ]
+    );
+    assert_eq!(summarize_mod_warnings(&raw[1..2]).important, vec!["1 texture reduced to half size to fit."]);
+}
+
+/// An app over the install of `s`, with its mod in the library, enabled, and the patcher on.
+fn app_with(name: &str, s: &Applied) -> (Arc<SharedApp>, PathBuf) {
+    let (mut app, dir) = test_app(name);
+    app.catalog = RwLock::new(Arc::new(s.catalog.clone()));
+    app.state_dir = s.state_dir.clone();
+    app.mods = Mutex::new(vec![library_mod("a", &s.archive, true)]);
+    app.settings = Mutex::new(UiSettings {
+        game_dir: s.game.to_string_lossy().into_owned(),
+        locale: "fr_FR".into(),
+        disabled_modes: None,
+        allow_reduced_textures: false,
+    });
+    app.patcher_active = Mutex::new(true);
+    (Arc::new(app), dir)
+}
+
+fn library_mod(id: &str, path: &Path, enabled: bool) -> LibraryMod {
+    LibraryMod {
+        id: id.into(),
+        name: id.into(),
+        author: String::new(),
+        version: String::new(),
+        category: "ui".into(),
+        champion: None,
+        skin_id: 0,
+        shipped_skins: Vec::new(),
+        format: "fantome".into(),
+        file_size: 1,
+        mod_path: path.to_string_lossy().into_owned(),
+        thumb_file: None,
+        enabled,
+        enabled_at: 0,
+        added_at: 0,
+    }
+}
+
+/// Flip switches of `app` (adding the mods it does not have) and wait for the sync: which mods are on.
+fn flip(app: &Arc<SharedApp>, s: &Applied, mods: &[(&str, bool)]) -> (JobStatus, Vec<String>) {
+    {
+        let mut lib = app.mods.lock().unwrap();
+        for (id, on) in mods {
+            if !lib.iter().any(|m| m.id == *id) {
+                lib.push(library_mod(id, &s.mod_path(id), false));
+            }
+            turn_on(&mut lib, id, *on);
+        }
+    }
+    trigger_reconcile(app.clone());
+    let job = finished(app);
+    let on = app.mods.lock().unwrap().iter().filter(|m| m.enabled).map(|m| m.id.clone()).collect();
+    (job, on)
+}
+
+/// Of two mods that change the same thing, the one turned on last is in the game; the other is off, and
+/// the page says so. Turned on again, it takes its place back.
+#[test]
+fn the_mod_turned_on_last_wins_a_clash() {
+    let s = Applied::new("for_app_clash");
+    let (app, dir) = app_with("clash", &s);
+    s.rival("r", true);
+    let (job, on) = flip(&app, &s, &[("r", true)]);
+    assert_eq!(on, ["r"], "{job:?}");
+    assert!(
+        job.problems.is_empty()
+            && job.notices.len() == 1
+            && job.notices[0].starts_with("a was turned off, because r was turned on after it"),
+        "{job:?}"
+    );
+    assert!(s.rival_shown() && !s.large_shown());
+    // Next to a mod that has nothing to do with it.
+    let (job, on) = flip(&app, &s, &[("b", true), ("a", true)]);
+    assert_eq!(on, ["a", "b"], "{job:?}");
+    assert!(s.shown() && s.shows("b") && job.notices.len() == 1, "{job:?}");
+    // All of them off.
+    let (job, on) = flip(&app, &s, &[("a", false), ("b", false)]);
+    assert!(on.is_empty() && job.problems.is_empty() && job.notices.is_empty(), "{job:?}");
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A picture two mods share is the newer one's; the older one keeps everything else, and gets the picture
+/// back when it is alone again.
+#[test]
+fn a_shared_picture_is_left_to_the_newer_mod() {
+    let s = Applied::new("for_app_share");
+    let (app, dir) = app_with("share", &s);
+    s.rival("r", false);
+    let (job, on) = flip(&app, &s, &[("r", true)]);
+    assert_eq!(on, ["a", "r"], "{job:?}");
+    assert!(job.problems.is_empty() && job.notices.is_empty(), "{job:?}");
+    assert!(s.rival_shown() && s.large_shown());
+    let a = page_state(&app)["mods"][0].clone();
+    assert!(
+        a["notes"].to_string().contains("1 picture comes from a newer mod")
+            && a["warnings"].as_array().unwrap().is_empty(),
+        "{a}"
+    );
+    let (job, on) = flip(&app, &s, &[("r", false)]);
+    assert!(on == ["a"] && s.shown(), "{job:?}");
+    // The other way round there is nothing left of the small one.
+    let (job, on) = flip(&app, &s, &[("a", false), ("r", true)]);
+    assert!(on == ["r"] && s.rival_shown(), "{job:?}");
+    let (job, on) = flip(&app, &s, &[("a", true)]);
+    assert!(on == ["a"] && s.shown() && job.notices.len() == 1, "{job:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A mod that can't be installed is turned off with a reason; those that can are in the game, and the one
+/// that was there never left.
+#[test]
+fn a_refused_mod_does_not_stop_the_others() {
+    let s = Applied::new("for_app_refused");
+    let (app, dir) = app_with("refused", &s);
+    s.giant("g");
+    let (job, on) = flip(&app, &s, &[("g", true), ("b", true)]);
+    assert_eq!(on, ["a", "b"], "{job:?}");
+    assert!(s.shown() && s.shows("b"));
+    assert!(
+        job.problems.len() == 1
+            && job.problems[0].text.starts_with("g can't be installed")
+            && !job.problems[0].details.is_empty(),
+        "{job:?}"
+    );
+    // Its card says so, also after a restart: it is remembered.
+    let card = |app: &SharedApp| {
+        page_state(app)["mods"].as_array().unwrap().iter().find(|m| m["id"] == "g").unwrap()["refused"]["text"]
+            .to_string()
+    };
+    assert!(card(&app).contains("g can't be installed"));
+    app.refused.lock().unwrap().clear();
+    check_mods(&app);
+    assert!(card(&app).contains("g can't be installed"));
+    // Without any other mod the patcher stays on, with nothing in the game.
+    let (_, on) = flip(&app, &s, &[("a", false), ("b", false), ("g", true)]);
+    assert!(on.is_empty() && *app.patcher_active.lock().unwrap());
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Without room for all, what is in the game stays, then the mods turned on first come first.
+#[test]
+fn without_room_the_newest_mods_stay_out() {
+    let s = Applied::with_room("for_app_room", 2);
+    let (app, dir) = app_with("room", &s);
+    let (job, on) = flip(&app, &s, &[("c", true), ("b", true), ("d", true)]);
+    assert_eq!(on, ["a", "c"], "{job:?}");
+    assert!(s.shown() && s.shows("c") && !s.shows("b"));
+    assert_eq!(job.problems.len(), 2, "{job:?}");
+    assert!(job.problems.iter().all(|p| p.text.contains("isn't enough room")), "{job:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A folder that is not the game's is not saved; the one above it is taken for it.
+#[test]
+fn a_wrong_league_folder_is_refused() {
+    let s = Applied::new("for_app_folder");
+    let (app, dir) = app_with("folder", &s);
+    let set = |d: &Path| {
+        change_settings(&app, &serde_json::json!({"game_dir": d.to_string_lossy(), "allow_reduced_textures": true}))
+            .map_err(|e| e.to_string())
+    };
+    let e = set(&dir).unwrap_err();
+    assert!(e.contains("is not the League of Legends Game folder"), "{e}");
+    let kept = app.settings.lock().unwrap().clone();
+    assert!(kept.game_dir == s.game.to_string_lossy() && !kept.allow_reduced_textures, "nothing of it is saved");
+    fs::create_dir_all(dir.join("Game/DATA/FINAL")).unwrap();
+    set(&dir).unwrap();
+    assert_eq!(app.settings.lock().unwrap().game_dir, dir.join("Game").to_string_lossy());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Started on a folder that is gone, the patcher is off again and says why.
+#[test]
+fn a_patcher_that_cannot_start_is_not_on() {
+    let (app, dir) = test_app("nostart");
+    let app = Arc::new(app);
+    *app.patcher_active.lock().unwrap() = true;
+    trigger_reconcile(app.clone());
+    let job = finished(&app);
+    assert!(job.problems.len() == 1 && job.problems[0].text.contains("Choose the right one in Settings"), "{job:?}");
+    assert_eq!(page_state(&app)["patcher_active"], false);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The same file is not added twice; another version of a mod can take the place of the one in the
+/// library, with what the user chose for it.
+#[test]
+fn a_mod_is_not_imported_twice() {
+    let s = Applied::new("for_app_twice");
+    let (mut app, dir) = test_app("twice");
+    app.state_dir = dir.clone();
+    let import = |path: &Path| import_mod(&app, path).unwrap();
+    let Imported::New(first) = import(&s.archive) else { panic!("new") };
+    assert!(matches!(import(&s.archive), Imported::Already(m) if m.id == first.id));
+    assert_eq!(app.mods.lock().unwrap().len(), 1);
+    edit_mod(&app, &serde_json::json!({"id": first.id, "category": "vfx"})).unwrap();
+    turn_on(&mut app.mods.lock().unwrap(), &first.id, true);
+    // Same name and author, other content.
+    let copy = dir.join("other.fantome");
+    fs::copy(s.rival("a", false), &copy).unwrap();
+    let Imported::New(second) = import(&copy) else { panic!("new") };
+    assert_eq!(earlier_version(&app.mods.lock().unwrap(), &second).map(|m| m.id.clone()), Some(first.id.clone()));
+    replace_mod(&app, &first.id, &second.id).unwrap();
+    let left = app.mods.lock().unwrap().clone();
+    assert!(left.len() == 1 && left[0].id == second.id && left[0].category == "vfx" && left[0].enabled, "{left:?}");
+    assert!(!Path::new(&first.mod_path).exists() && Path::new(&second.mod_path).exists());
+    assert!(replace_mod(&app, &second.id, &second.id).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn finished(app: &SharedApp) -> JobStatus {
+    for _ in 0..1200 {
+        let job = app.job.lock().unwrap().clone();
+        if !job.running {
+            return job;
+        }
+        thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the job never ended");
+}
+
+/// The Riot client repaired the game while a mod was applied: the next sync puts the mod back.
+#[test]
+fn a_sync_after_a_repair_applies_the_mods_again() {
+    let s = Applied::new("for_app_repair");
+    let (app, dir) = app_with("repair", &s);
+    s.repair();
+    assert!(!s.shown());
+    trigger_reconcile(app.clone());
+    let job = finished(&app);
+    assert!(s.shown(), "{job:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Stop refused because another job runs: the patcher stays on, like its mods.
+#[test]
+fn a_refused_stop_leaves_the_patcher_on() {
+    let s = Applied::new("for_app_stop");
+    let (app, dir) = app_with("stop", &s);
+    app.job.lock().unwrap().running = true;
+    assert!(spawn_restore_job(app.clone()).unwrap_err().to_string().contains("still busy"));
+    app.job.lock().unwrap().running = false;
+    assert_eq!(page_state(&app)["patcher_active"], true);
+    spawn_restore_job(app.clone()).unwrap();
+    let job = finished(&app);
+    assert!(job.problems.is_empty() && job.warnings.is_empty(), "{job:?}");
+    assert_eq!(page_state(&app)["patcher_active"], false);
+    assert!(!s.shown());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A switch flipped while a sync runs that then fails gets its own pass, and the error stays.
+#[test]
+fn a_request_during_a_failing_sync_is_not_lost() {
+    let (app, dir) = test_app("pending");
+    *app.patcher_active.lock().unwrap() = true;
+    let app = Arc::new(app);
+    trigger_reconcile(app.clone());
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    while std::time::Instant::now() < until {
+        let job = app.job.lock().unwrap();
+        // Over between two requests: the last one was made before its pass.
+        if !job.running {
+            break;
+        }
+        *app.sync_pending.lock().unwrap() = true; // what a request does while a job runs
+        drop(job);
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let job = finished(&app);
+    assert!(!*app.sync_pending.lock().unwrap(), "{job:?}");
+    assert_eq!(job.problems.len(), 1, "{job:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A panic ends the job, and the next one runs.
+#[test]
+fn a_panic_ends_the_job() {
+    let (app, dir) = test_app("panic");
+    let app = Arc::new(app);
+    app.job.lock().unwrap().running = true;
+    run_job(app.clone(), |_| panic!("on purpose"));
+    assert!(finished(&app).problems[0].text.contains("Stop the patcher"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Two copies of the app with their own folders: the second refuses to apply over the first.
+#[test]
+fn another_copy_of_the_app_is_not_applied_over() {
+    let s = Applied::new("for_app_two");
+    let (mut app, dir) = test_app("two");
+    app.state_dir = fs::canonicalize(&dir).unwrap();
+    // This copy keeps its state beside itself; the other one, with the mod, uses the user's folder.
+    app.home = Some(s.state_dir.clone());
+    assert!(app.another_copy_applied(&s.game).unwrap().contains("Another copy"));
+    assert!(app.another_copy_applied(&dir).is_none(), "another install");
+    // The other way round: this copy is in the user's folder, and the other one made itself known.
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let (blank, other_dir) = test_app("two_other");
+    let other = SharedApp { state_dir: fs::canonicalize(&s.state_dir).unwrap(), home: Some(home.clone()), ..blank };
+    assert!(other.another_copy_applied(&s.game).is_none());
+    app.state_dir = fs::canonicalize(&home).unwrap();
+    app.home = Some(home.clone());
+    assert!(app.another_copy_applied(&s.game).is_some());
+    assert_eq!(fs::read_to_string(home.join("other_copies.txt")).unwrap().lines().count(), 1);
+    let _ = (fs::remove_dir_all(&dir), fs::remove_dir_all(&other_dir));
+}
+
+/// A damaged file of the app is set aside and named, never read as an empty library and overwritten.
+#[test]
+fn damaged_files_are_set_aside() {
+    let (app, dir) = test_app("damaged");
+    let path = dir.join("library.json");
+    let mut notes = Vec::new();
+    let read = |notes: &mut Vec<String>| -> Vec<LibraryMod> { read_or_set_aside(&path, "Import them again.", notes) };
+    assert!(read(&mut notes).is_empty() && notes.is_empty(), "no file yet");
+    app.save_library(&[]).unwrap();
+    assert!(read(&mut notes).is_empty() && notes.is_empty());
+    fs::write(&path, "[{\"id\": \"a\", ").unwrap();
+    assert!(read(&mut notes).is_empty());
+    assert!(notes.len() == 1 && notes[0].contains("Import them again."), "{notes:?}");
+    assert!(!path.exists() && dir.join("library.damaged.json").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}

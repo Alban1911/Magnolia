@@ -1,0 +1,1252 @@
+{
+  "schema": 1,
+  "built_from": "WADs of past patches that belong to no champion, checked against 16.24 fr_FR: per WAD path the best and the newest version, the embedded catalog's non-champion containers, and same-patch sets of event WAD families",
+  "key": "1a9fcafff3dcdce9",
+  "seeds": [
+    {
+      "patch": "16.8",
+      "wad_path": "Champions/Ruby_Lux.en_US.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Lux.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D3559584E22EEA21.manifest",
+      "size_bytes": 18371361,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "C63ECD762A55F94B",
+          "offset": 14497081,
+          "csz": 451,
+          "usz": 464
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "15.19",
+      "wad_path": "Champions/Ruby_Lux.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Lux.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/F2F477960A6DB4B5.manifest",
+      "size_bytes": 22513353,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "DB3BC0DF196B3489",
+          "offset": 2868910,
+          "csz": 451,
+          "usz": 464
+        }
+      ],
+      "origin": "findings-5"
+    },
+    {
+      "patch": "16.8",
+      "wad_path": "Champions/Ruby_Lux.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Lux.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D3559584E22EEA21.manifest",
+      "size_bytes": 22516646,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "C63ECD762A55F94B",
+          "offset": 14498434,
+          "csz": 453,
+          "usz": 464
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "16.4",
+      "wad_path": "Champions/Ruby_Tristana.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Tristana.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/BA80B75282F55531.manifest",
+      "size_bytes": 7684986,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "9548D5A078E85D7F",
+          "offset": 2083542,
+          "csz": 6224,
+          "usz": 7664
+        }
+      ],
+      "origin": "findings-5+same-patch-set"
+    },
+    {
+      "patch": "16.9",
+      "wad_path": "Champions/Ruby_Tristana.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Tristana.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/580BD6FA861E4D2C.manifest",
+      "size_bytes": 7684986,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "9507DF282B313091",
+          "offset": 2082802,
+          "csz": 6226,
+          "usz": 7664
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Champions/Ruby_Tristana.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Tristana.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 7684986,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "E7023429749FA0A7",
+          "offset": 2069456,
+          "csz": 6199,
+          "usz": 7632
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "16.4",
+      "wad_path": "Champions/Ruby_Urgot.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Urgot.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/BA80B75282F55531.manifest",
+      "size_bytes": 11073605,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "9548D5A078E85D7F",
+          "offset": 6693157,
+          "csz": 8551,
+          "usz": 10544
+        }
+      ],
+      "origin": "findings-5+same-patch-set"
+    },
+    {
+      "patch": "16.7",
+      "wad_path": "Champions/Ruby_Urgot.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Urgot.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/44E6C90D86F0DDD2.manifest",
+      "size_bytes": 11073605,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "3B7499F1FE343EFF",
+          "offset": 6687213,
+          "csz": 8550,
+          "usz": 10544
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Champions/Ruby_Urgot.wad.client",
+      "full_path": "DATA/FINAL/Champions/Ruby_Urgot.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 11073605,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "E7023429749FA0A7",
+          "offset": 6669760,
+          "csz": 8524,
+          "usz": 10512
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "14.18",
+      "wad_path": "Champions/Strawberry_Aurora.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Aurora.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/28CF82A4F07B92E2.manifest",
+      "size_bytes": 5772590,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "74FE7EAB200862B6",
+          "offset": 5297253,
+          "csz": 5373,
+          "usz": 6736
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "15.8",
+      "wad_path": "Champions/Strawberry_Aurora.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Aurora.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/2FEFF76D0D0A3015.manifest",
+      "size_bytes": 5858768,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "D9A67ED9369DFCCB",
+          "offset": 1036931,
+          "csz": 5317,
+          "usz": 6640
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Aurora.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Aurora.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 6135641,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "442B45C3515ACB80",
+          "offset": 1036931,
+          "csz": 5369,
+          "usz": 6576
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Champions/Strawberry_Aurora.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Aurora.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 6156433,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "C78ED118268C2FC1",
+          "offset": 44678367,
+          "csz": 5350,
+          "usz": 6576
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "15.8",
+      "wad_path": "Champions/Strawberry_Briar.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Briar.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/2FEFF76D0D0A3015.manifest",
+      "size_bytes": 8725721,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "18A98B325D2BD028",
+          "offset": 3704355,
+          "csz": 11100,
+          "usz": 14384
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Briar.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Briar.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 9533664,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "A20664DDD6E1DD21",
+          "offset": 3575232,
+          "csz": 11393,
+          "usz": 14384
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "15.14",
+      "wad_path": "Champions/Strawberry_Briar.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Briar.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/6357B092C845E46E.manifest",
+      "size_bytes": 9533690,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2EC35DBA1B85A968",
+          "offset": 3575250,
+          "csz": 11395,
+          "usz": 14384
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Illaoi.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Illaoi.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 6098414,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "A20664DDD6E1DD21",
+          "offset": 5389234,
+          "csz": 5059,
+          "usz": 6160
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "15.15",
+      "wad_path": "Champions/Strawberry_Illaoi.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Illaoi.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D0073A3FE727D3D5.manifest",
+      "size_bytes": 6098414,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "8E378CAE01DCCB27",
+          "offset": 5371607,
+          "csz": 5057,
+          "usz": 6160
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Champions/Strawberry_Illaoi.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Illaoi.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 5443038,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2FAA8A4DE1F38F3A",
+          "offset": 814742,
+          "csz": 5052,
+          "usz": 6160
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Leona.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Leona.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 5306372,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5D0FF9AC425DF056",
+          "offset": 1215107,
+          "csz": 5278,
+          "usz": 6512
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "15.15",
+      "wad_path": "Champions/Strawberry_Leona.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Leona.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D0073A3FE727D3D5.manifest",
+      "size_bytes": 5306372,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "DFA52C385E9A6B6A",
+          "offset": 1215071,
+          "csz": 5281,
+          "usz": 6512
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "15.8",
+      "wad_path": "Champions/Strawberry_Seraphine.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Seraphine.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/2FEFF76D0D0A3015.manifest",
+      "size_bytes": 6804763,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "CEB9EB680865E886",
+          "offset": 965277,
+          "csz": 6162,
+          "usz": 7920
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Seraphine.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Seraphine.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 7627270,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5D0FF9AC425DF056",
+          "offset": 2708564,
+          "csz": 5861,
+          "usz": 7280
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "15.8",
+      "wad_path": "Champions/Strawberry_Xayah.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Xayah.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/2FEFF76D0D0A3015.manifest",
+      "size_bytes": 8900148,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "96B28D0DB24F28CF",
+          "offset": 1914124,
+          "csz": 6425,
+          "usz": 8144
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Xayah.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Xayah.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 9658933,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "AAF19C64B7B50CC9",
+          "offset": 2012442,
+          "csz": 6625,
+          "usz": 8144
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Champions/Strawberry_Xayah.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Xayah.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 9945323,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2FAA8A4DE1F38F3A",
+          "offset": 10900335,
+          "csz": 6608,
+          "usz": 8144
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "14.14",
+      "wad_path": "Champions/Strawberry_Yasuo.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Yasuo.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/17A8CACF07883D41.manifest",
+      "size_bytes": 5999305,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "0993DFF74311904B",
+          "offset": 2032353,
+          "csz": 6192,
+          "usz": 8048
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "15.8",
+      "wad_path": "Champions/Strawberry_Yasuo.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Yasuo.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/2FEFF76D0D0A3015.manifest",
+      "size_bytes": 6068352,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2B140A322AF83409",
+          "offset": 2116222,
+          "csz": 6127,
+          "usz": 7952
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "15.13",
+      "wad_path": "Champions/Strawberry_Yasuo.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Yasuo.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/8ADA9DF0F18EBDB4.manifest",
+      "size_bytes": 7269585,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "C406C295A46CA7DC",
+          "offset": 623881,
+          "csz": 6106,
+          "usz": 7536
+        }
+      ],
+      "origin": "same-patch-set"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Champions/Strawberry_Yasuo.wad.client",
+      "full_path": "DATA/FINAL/Champions/Strawberry_Yasuo.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 8278385,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2FAA8A4DE1F38F3A",
+          "offset": 19103404,
+          "csz": 6044,
+          "usz": 7472
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "14.16",
+      "wad_path": "CompanionsDefault.wad.client",
+      "full_path": "DATA/FINAL/CompanionsDefault.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/7BCAB9B03ADA33B4.manifest",
+      "size_bytes": 11145876,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "8EEDC34A2B414258",
+          "offset": 1245188,
+          "csz": 12969,
+          "usz": 19171
+        },
+        {
+          "bundle": "8EEDC34A2B414258",
+          "offset": 1258157,
+          "csz": 2876,
+          "usz": 4045
+        }
+      ],
+      "origin": "catalog+findings-5"
+    },
+    {
+      "patch": "14.17",
+      "wad_path": "CompanionsDefault.wad.client",
+      "full_path": "DATA/FINAL/CompanionsDefault.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1EDBE6C72286BC78.manifest",
+      "size_bytes": 11145875,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "36D92D37F8CC9148",
+          "offset": 1418060,
+          "csz": 12974,
+          "usz": 19171
+        },
+        {
+          "bundle": "36D92D37F8CC9148",
+          "offset": 1431034,
+          "csz": 2875,
+          "usz": 4045
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "14.19",
+      "wad_path": "CompanionsDefault.wad.client",
+      "full_path": "DATA/FINAL/CompanionsDefault.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/C55ED4325C5D8185.manifest",
+      "size_bytes": 11254446,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "AD8EE233CEF7392C",
+          "offset": 1520261,
+          "csz": 13056,
+          "usz": 19267
+        },
+        {
+          "bundle": "AD8EE233CEF7392C",
+          "offset": 1533317,
+          "csz": 2812,
+          "usz": 3949
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "13.20",
+      "wad_path": "Maps/Shipping/Map11.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map11.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/BA84AB4EDEF33638.manifest",
+      "size_bytes": 61581693,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5DB29F76BCBF50F8",
+          "offset": 1105464,
+          "csz": 900,
+          "usz": 1040
+        }
+      ],
+      "origin": "lab-best+findings-5"
+    },
+    {
+      "patch": "13.21",
+      "wad_path": "Maps/Shipping/Map11.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map11.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/5755DCA7D91015E7.manifest",
+      "size_bytes": 60917411,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "7BEF82BE21F2E38B",
+          "offset": 0,
+          "csz": 902,
+          "usz": 1040
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "14.22",
+      "wad_path": "Maps/Shipping/Map11LEVELS.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map11LEVELS.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1E10FFCA082C757B.manifest",
+      "size_bytes": 20057097,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "20E537287E88EA7E",
+          "offset": 2828668,
+          "csz": 2102,
+          "usz": 2544
+        }
+      ],
+      "origin": "findings-5"
+    },
+    {
+      "patch": "15.14",
+      "wad_path": "Maps/Shipping/Map11LEVELS.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map11LEVELS.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/6357B092C845E46E.manifest",
+      "size_bytes": 20973932,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2D279B3FED39F992",
+          "offset": 811632,
+          "csz": 2101,
+          "usz": 2544
+        }
+      ],
+      "origin": "catalog"
+    },
+    {
+      "patch": "15.17",
+      "wad_path": "Maps/Shipping/Map11LEVELS.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map11LEVELS.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/4976BB63BD061A33.manifest",
+      "size_bytes": 20973932,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "50F0294D8F46998F",
+          "offset": 4092364,
+          "csz": 2098,
+          "usz": 2544
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "16.5",
+      "wad_path": "Maps/Shipping/Map11LEVELS.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map11LEVELS.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/EA8D7D67B326E12E.manifest",
+      "size_bytes": 5702854,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "F4B195F526D76835",
+          "offset": 16322674,
+          "csz": 1777,
+          "usz": 2128
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "13.3",
+      "wad_path": "Maps/Shipping/Map12.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map12.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/00D28FCE480C9D5C.manifest",
+      "size_bytes": 105506356,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5DFF2201896022D1",
+          "offset": 261517,
+          "csz": 1041,
+          "usz": 1232
+        }
+      ],
+      "origin": "catalog"
+    },
+    {
+      "patch": "16.21",
+      "wad_path": "Maps/Shipping/Map12.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map12.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/BD215C181BAC4F8B.manifest",
+      "size_bytes": 152186444,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5555252B350F6332",
+          "offset": 29022750,
+          "csz": 1416,
+          "usz": 1712
+        }
+      ],
+      "origin": "findings-5"
+    },
+    {
+      "patch": "16.24",
+      "wad_path": "Maps/Shipping/Map12.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map12.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/71598DE0893FA296.manifest",
+      "size_bytes": 152186444,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "B0B99D8C37809146",
+          "offset": 44092683,
+          "csz": 1410,
+          "usz": 1712
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "13.3",
+      "wad_path": "Maps/Shipping/Map21.en_US.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map21.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/00D28FCE480C9D5C.manifest",
+      "size_bytes": 9517539,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "87E23942D53C951E",
+          "offset": 1191930,
+          "csz": 450,
+          "usz": 464
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "14.22",
+      "wad_path": "Maps/Shipping/Map21.en_US.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map21.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1E10FFCA082C757B.manifest",
+      "size_bytes": 9517539,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "43C5FFCAAE99D02A",
+          "offset": 2701796,
+          "csz": 447,
+          "usz": 464
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "15.9",
+      "wad_path": "Maps/Shipping/Map21.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map21.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/6C05C65CE06CA5CB.manifest",
+      "size_bytes": 15225294,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "414C0C27DA4A4B7C",
+          "offset": 447189,
+          "csz": 525,
+          "usz": 560
+        }
+      ],
+      "origin": "catalog+findings-5"
+    },
+    {
+      "patch": "16.4",
+      "wad_path": "Maps/Shipping/Map21.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map21.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/BA80B75282F55531.manifest",
+      "size_bytes": 23208035,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "6AC2EC9EE56C9C57",
+          "offset": 9751930,
+          "csz": 596,
+          "usz": 656
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "16.7",
+      "wad_path": "Maps/Shipping/Map22.en_US.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map22.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/44E6C90D86F0DDD2.manifest",
+      "size_bytes": 149668874,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5D376F0CD1BC0460",
+          "offset": 28840801,
+          "csz": 1659,
+          "usz": 2000
+        }
+      ],
+      "origin": "lab-best"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Maps/Shipping/Map22.en_US.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map22.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 146579614,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "41BF02DEA9599E0D",
+          "offset": 16147177,
+          "csz": 1604,
+          "usz": 1904
+        }
+      ],
+      "origin": "catalog"
+    },
+    {
+      "patch": "16.18",
+      "wad_path": "Maps/Shipping/Map22.en_US.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map22.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/344E097FEB027691.manifest",
+      "size_bytes": 146579614,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "062DD5F9D813037A",
+          "offset": 6132256,
+          "csz": 1607,
+          "usz": 1904
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "16.7",
+      "wad_path": "Maps/Shipping/Map22.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map22.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/44E6C90D86F0DDD2.manifest",
+      "size_bytes": 188504496,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "602FC473CECA511E",
+          "offset": 40730272,
+          "csz": 1689,
+          "usz": 2000
+        }
+      ],
+      "origin": "lab-best+findings-5"
+    },
+    {
+      "patch": "16.16",
+      "wad_path": "Maps/Shipping/Map22.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map22.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/1D95C8631D44EF85.manifest",
+      "size_bytes": 186134764,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "59714522F0AF8E51",
+          "offset": 828333,
+          "csz": 1605,
+          "usz": 1904
+        }
+      ],
+      "origin": "catalog"
+    },
+    {
+      "patch": "16.18",
+      "wad_path": "Maps/Shipping/Map22.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map22.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/344E097FEB027691.manifest",
+      "size_bytes": 186134764,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "F5F55E1157709168",
+          "offset": 15907301,
+          "csz": 1606,
+          "usz": 1904
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "16.14",
+      "wad_path": "Maps/Shipping/Map30.en_US.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map30.en_US.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/46DC937F711CFD83.manifest",
+      "size_bytes": 9431290,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "88FE623B4B4CD64E",
+          "offset": 34844753,
+          "csz": 371,
+          "usz": 368
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "16.9",
+      "wad_path": "Maps/Shipping/Map30.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map30.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/580BD6FA861E4D2C.manifest",
+      "size_bytes": 9287289,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "345A07E45FDE25E7",
+          "offset": 30496345,
+          "csz": 371,
+          "usz": 368
+        }
+      ],
+      "origin": "findings-5"
+    },
+    {
+      "patch": "16.14",
+      "wad_path": "Maps/Shipping/Map30.fr_FR.wad.client",
+      "full_path": "DATA/FINAL/Maps/Shipping/Map30.fr_FR.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/46DC937F711CFD83.manifest",
+      "size_bytes": 9287292,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "F7B111A606780331",
+          "offset": 16315909,
+          "csz": 371,
+          "usz": 368
+        }
+      ],
+      "origin": "lab-best+lab-newest"
+    },
+    {
+      "patch": "16.6",
+      "wad_path": "ShaderCache.dx11.wad.client",
+      "full_path": "DATA/FINAL/ShaderCache.dx11.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D0B9041C4880B29A.manifest",
+      "size_bytes": 69096704,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "46ADB0F259F80FD4",
+          "offset": 11945517,
+          "csz": 66472,
+          "usz": 89584
+        }
+      ],
+      "origin": "lab-best+catalog+findings-5"
+    },
+    {
+      "patch": "16.14",
+      "wad_path": "ShaderCache.dx11.wad.client",
+      "full_path": "DATA/FINAL/ShaderCache.dx11.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/46DC937F711CFD83.manifest",
+      "size_bytes": 40123627,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "3281DFE2CEF013E6",
+          "offset": 13293809,
+          "csz": 48934,
+          "usz": 69200
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "14.2",
+      "wad_path": "TFT_Set10.wad.client",
+      "full_path": "DATA/FINAL/TFT_Set10.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/0B248EE724080940.manifest",
+      "size_bytes": 66785456,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1461481,
+          "csz": 13050,
+          "usz": 16900
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1474531,
+          "csz": 13156,
+          "usz": 17019
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1487687,
+          "csz": 16535,
+          "usz": 21722
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1504222,
+          "csz": 14350,
+          "usz": 18816
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1518572,
+          "csz": 17197,
+          "usz": 22666
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1535769,
+          "csz": 16244,
+          "usz": 21313
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1552013,
+          "csz": 13100,
+          "usz": 17375
+        },
+        {
+          "bundle": "F08B2C3322AAF46E",
+          "offset": 1565113,
+          "csz": 2670,
+          "usz": 3341
+        }
+      ],
+      "origin": "lab-best+lab-newest+catalog"
+    },
+    {
+      "patch": "14.2",
+      "wad_path": "TFT_SetTutorial.wad.client",
+      "full_path": "DATA/FINAL/TFT_SetTutorial.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/0B248EE724080940.manifest",
+      "size_bytes": 39394127,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "FF1B1ECC0BF243DE",
+          "offset": 1889675,
+          "csz": 15002,
+          "usz": 19785
+        },
+        {
+          "bundle": "FF1B1ECC0BF243DE",
+          "offset": 1904677,
+          "csz": 12795,
+          "usz": 16852
+        },
+        {
+          "bundle": "FF1B1ECC0BF243DE",
+          "offset": 1917472,
+          "csz": 18940,
+          "usz": 25171
+        }
+      ],
+      "origin": "lab-best+lab-newest+catalog"
+    },
+    {
+      "patch": "14.11",
+      "wad_path": "TFTSet10.wad.client",
+      "full_path": "DATA/FINAL/TFTSet10.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D7F96F6F222CBF2B.manifest",
+      "size_bytes": 67297626,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1461481,
+          "csz": 12527,
+          "usz": 16452
+        },
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1474008,
+          "csz": 15034,
+          "usz": 19581
+        },
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1489042,
+          "csz": 21445,
+          "usz": 28224
+        },
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1510487,
+          "csz": 20106,
+          "usz": 26689
+        },
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1530593,
+          "csz": 14599,
+          "usz": 19266
+        },
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1545192,
+          "csz": 16653,
+          "usz": 22037
+        },
+        {
+          "bundle": "2D0BD0A02FE74040",
+          "offset": 1561845,
+          "csz": 6185,
+          "usz": 8055
+        }
+      ],
+      "origin": "lab-best+findings-5"
+    },
+    {
+      "patch": "14.13",
+      "wad_path": "TFTSet10.wad.client",
+      "full_path": "DATA/FINAL/TFTSet10.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/BC29697E91D184FB.manifest",
+      "size_bytes": 67297626,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1461499,
+          "csz": 12572,
+          "usz": 16484
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1474071,
+          "csz": 15061,
+          "usz": 19581
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1489132,
+          "csz": 21325,
+          "usz": 28064
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1510457,
+          "csz": 15019,
+          "usz": 19779
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1525476,
+          "csz": 12587,
+          "usz": 16607
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1538063,
+          "csz": 12758,
+          "usz": 16753
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1550821,
+          "csz": 12591,
+          "usz": 16581
+        },
+        {
+          "bundle": "5D7C2CFA16006937",
+          "offset": 1563412,
+          "csz": 4983,
+          "usz": 6455
+        }
+      ],
+      "origin": "lab-newest"
+    },
+    {
+      "patch": "14.14",
+      "wad_path": "TFTSetTutorial.wad.client",
+      "full_path": "DATA/FINAL/TFTSetTutorial.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/17A8CACF07883D41.manifest",
+      "size_bytes": 39752226,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "5F6F24481829EC92",
+          "offset": 3141887,
+          "csz": 15156,
+          "usz": 19977
+        },
+        {
+          "bundle": "5F6F24481829EC92",
+          "offset": 3157043,
+          "csz": 14513,
+          "usz": 19130
+        },
+        {
+          "bundle": "5F6F24481829EC92",
+          "offset": 3171556,
+          "csz": 17740,
+          "usz": 23469
+        }
+      ],
+      "origin": "lab-best+findings-5"
+    },
+    {
+      "patch": "14.21",
+      "wad_path": "TFTSetTutorial.wad.client",
+      "full_path": "DATA/FINAL/TFTSetTutorial.wad.client",
+      "manifest": "https://lol.secure.dyn.riotcdn.net/channels/public/releases/D8BEDE3D504B7AFF.manifest",
+      "size_bytes": 39900343,
+      "key": "1a9fcafff3dcdce9",
+      "toc": [
+        {
+          "bundle": "9CA460F5450BCD9E",
+          "offset": 2018971,
+          "csz": 14899,
+          "usz": 19657
+        },
+        {
+          "bundle": "9CA460F5450BCD9E",
+          "offset": 2033870,
+          "csz": 14554,
+          "usz": 19194
+        },
+        {
+          "bundle": "9CA460F5450BCD9E",
+          "offset": 2048424,
+          "csz": 17690,
+          "usz": 23437
+        }
+      ],
+      "origin": "lab-newest"
+    }
+  ]
+}
