@@ -1,24 +1,26 @@
 //! A mod read for planning: prepared, split into parts, with the planner of every part.
 
 use super::env::StackEnv;
-use super::{LooseFile, ModConditions, ModDescriptor, PartConditions, StockLock};
+use super::{join, LooseFile, ModConditions, ModDescriptor, PartConditions};
 use crate::apply::generic::GenericPart;
-use crate::apply::map::MapPart;
+use crate::apply::map::{bake, targets_name, MapPart};
 use crate::apply::shaders::ShaderPart;
 use crate::apply::skin::SkinPart;
-use crate::apply::state::{mod_content_id, PartPlanner, PartRequirements, PlannedPart};
+use crate::apply::state::{PartPlanner, PartRequirements, PlannedPart};
 use crate::apply::ui::UiPart;
 use crate::files::norm_path;
 use crate::formats::gamedata::GameDataModule;
-use crate::formats::mod_reader::{load_mod, LoadedMod};
-use crate::formats::wad::path_hash;
-use crate::game::index::GameIndex;
-use crate::planning::classify::{split_mod, ClaimEnv, PartKind};
+use crate::formats::mod_reader::LoadedMod;
+use crate::planning::classify::{split_mod, ClaimEnv, ModSplit, PartKind};
 use crate::planning::own_shader::CustomShader;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+
+mod locks;
+
+use locks::loose_files;
 
 /// The context of an error about the mod archive itself.
 pub(crate) const UNREADABLE: &str = "the mod file cannot be read";
@@ -28,7 +30,7 @@ pub(crate) struct OpenMod {
     pub(crate) desc: ModDescriptor,
     /// Name in the mod's own metadata.
     pub(crate) meta_name: String,
-    /// `mod_content_id` of the archive as it was read.
+    /// [`ModDescriptor::content_id`] of what was read.
     pub(crate) content: String,
     /// What was done to its files before planning (`planning::prepare`), and notes about the mod as
     /// a whole.
@@ -36,6 +38,9 @@ pub(crate) struct OpenMod {
     /// See [`ModConditions::spare_used`].
     pub(crate) spare_used: Vec<u64>,
     modules: Vec<GameDataModule>,
+    /// The BINs of `modules` (path hashes) that are edited as they are in the game: the mod brings no file
+    /// of its own for them.
+    edited: HashSet<u64>,
     parts: Vec<ModPart>,
     /// Lowercase `objectPath` keys of this mod's custom shaders (for stand-in sizing in `union_view`).
     shader_keys: Vec<String>,
@@ -65,22 +70,17 @@ pub(crate) struct OpenPart<'m> {
     pub(crate) planner: Box<dyn PartPlanner + 'm>,
 }
 
-/// The pictures of a mod, by the stock path hashes they may be written to: their own, and the one of the
-/// same picture in the game's other format.
-fn loose_files(loaded: &LoadedMod) -> HashMap<u64, LooseFile> {
-    let mut out = HashMap::new();
-    for e in loaded.entries.iter().filter(|e| e.data.starts_with(b"TEX\0") || e.data.starts_with(b"DDS ")) {
-        let file = LooseFile { path_hash: e.path_hash, bytes: e.data.len() as u64 };
-        out.insert(e.path_hash, file);
-        let hint = e.path_hint.as_deref().unwrap_or_default().replace('\\', "/").to_ascii_lowercase();
-        let twin = match hint.rsplit_once('.') {
-            Some((stem, "dds")) => format!("{stem}.tex"),
-            Some((stem, "tex")) => format!("{stem}.dds"),
-            _ => continue,
-        };
-        out.entry(path_hash(&twin)).or_insert(file);
+/// Whether the edits of the mod's `game_data.yaml` go among its files (`apply::map::bake`): its map part and
+/// its file overrides would both write a BIN.
+fn needs_baking(loaded: &LoadedMod, split: &ModSplit, env: &StackEnv, excluded: &[&str]) -> Result<bool> {
+    let kinds = &split.parts.parts;
+    let Some(generic) = kinds.iter().position(|k| *k == PartKind::Generic) else { return Ok(false) };
+    if !kinds.contains(&PartKind::MapGameData) {
+        return Ok(false);
     }
-    out
+    let files: HashSet<u64> = split.entries[generic].iter().map(|&i| loaded.entries[i].path_hash).collect();
+    Ok(!split.external_refs(loaded, generic).is_disjoint(&files)
+        || targets_name(&split.parts.modules, &files, env.index, excluded)?)
 }
 
 /// A mod planned to its last byte, ready to be written (`apply::state::Applier::apply_mod`).
@@ -94,12 +94,8 @@ impl OpenMod {
     pub(crate) fn open(desc: &ModDescriptor, env: &StackEnv) -> Result<OpenMod> {
         // Identity of the archive as it is read now (recorded so a replaced file is re-applied).
         let t0 = Instant::now();
-        let content = mod_content_id(&desc.mod_path);
-        let mut loaded = load_mod(&desc.mod_path).context(UNREADABLE)?;
-        let files = (loaded.entries.len(), loaded.entries.iter().map(|e| e.data.len() as u64).sum());
-        if !desc.without.is_empty() {
-            loaded.entries.retain(|e| desc.without.binary_search(&e.path_hash).is_err());
-        }
+        let content = desc.content_id();
+        let (mut loaded, files) = join::read(desc)?;
         let loose = loose_files(&loaded);
         let t1 = Instant::now();
         let mut notes = crate::planning::prepare::prepare_mod(&mut loaded, env.index, desc.reduction);
@@ -121,8 +117,20 @@ impl OpenMod {
             skin_id: desc.skin_id,
             not_stock: &env.live.not_stock,
         };
-        let split =
-            split_mod(&loaded, &claims).with_context(|| format!("'{}' cannot be split into parts", desc.name))?;
+        let parts_of = |loaded: &LoadedMod| {
+            split_mod(loaded, &claims).with_context(|| format!("'{}' cannot be split into parts", desc.name))
+        };
+        let mut split = parts_of(&loaded)?;
+        let modules = split.parts.modules.clone();
+        let mut edited: HashSet<u64> = modules.iter().map(|m| m.target_hash).collect();
+        loaded.entries.iter().for_each(|e| {
+            edited.remove(&e.path_hash);
+        });
+        let excluded: Vec<&str> = env.live.not_stock.iter().map(String::as_str).collect();
+        if needs_baking(&loaded, &split, env, &excluded)? {
+            notes.extend(bake(&mut loaded, &modules, env.index, &excluded)?);
+            split = parts_of(&loaded)?;
+        }
         notes.extend(split.mod_warnings(&loaded));
         let mut names: HashMap<u64, String> = HashMap::new();
         for e in &loaded.entries {
@@ -130,13 +138,13 @@ impl OpenMod {
                 names.entry(e.path_hash).or_insert_with(|| h.replace('\\', "/").to_ascii_lowercase());
             }
         }
-        for m in &split.parts.modules {
+        for m in &modules {
             names.entry(m.target_hash).or_insert_with(|| m.target.to_ascii_lowercase());
         }
-        let mut spare_used = crate::planning::spare_slots::used_by(&loaded, &split.parts.modules, env.spares());
+        let mut spare_used = crate::planning::spare_slots::used_by(&loaded, &modules, env.spares());
         spare_used.extend(crate::planning::own_shader::used_by(
             &loaded,
-            &split.parts.modules,
+            &modules,
             env.spare_shaders().unwrap_or_default(),
         ));
         spare_used.sort_unstable();
@@ -209,7 +217,8 @@ impl OpenMod {
             content,
             notes,
             spare_used,
-            modules: split.parts.modules,
+            modules,
+            edited,
             parts,
             shader_keys,
             names,
@@ -274,6 +283,7 @@ impl OpenMod {
         let desc = &self.desc;
         let mut parts = Vec::with_capacity(planners.len());
         let mut renamed: HashSet<String> = HashSet::new();
+        let mut follows: HashSet<(String, u32)> = HashSet::new();
         for p in planners {
             let mounts = p.planner.mounts();
             let view = env.union_view_for_shaders(mounts.as_deref(), &self.shader_keys);
@@ -282,11 +292,13 @@ impl OpenMod {
                 .plan(&view)
                 .with_context(|| format!("'{}': cannot plan the {}", desc.name, p.kind.label()))?;
             renamed.extend(plan.directives.shaders.iter().map(|s| s.0.clone()));
+            follows.extend(plan.follows);
             parts.push(PartConditions {
                 kind: p.kind.clone(),
                 requirements: PartRequirements {
                     label: plan.entry.0.clone(),
                     items: plan.items,
+                    levels: plan.levels,
                     shader_needs: plan.shader_needs,
                     mounts,
                     stock_writes: plan.stock_writes,
@@ -313,8 +325,7 @@ impl OpenMod {
                 }
             }
         }
-        let excluded: Vec<&str> = env.live.not_stock.iter().map(String::as_str).collect();
-        let locks = collect_locks(&self.names, &self.loose, &self.modules, &parts, desc.skin_id, env.index, &excluded);
+        let locks = self.locks(&parts, &follows, env)?;
         let mut warnings: Vec<String> = Vec::new();
         for w in parts.iter().flat_map(|p| &p.requirements.warnings).chain(&self.notes) {
             if !warnings.contains(w) {
@@ -328,6 +339,7 @@ impl OpenMod {
             skin_id: desc.skin_id,
             reduction: desc.reduction,
             without: desc.without.clone(),
+            under: desc.under.clone(),
             files: self.files,
             parts,
             locks,
@@ -335,49 +347,4 @@ impl OpenMod {
             warnings,
         })
     }
-}
-
-/// Exact locks: every `stock_writes` entry of every part, plus (always) the stock skin BIN slot of
-/// each skin part and every installed WAD holding a `game_data.yaml` target.
-fn collect_locks(
-    names: &HashMap<u64, String>,
-    loose: &HashMap<u64, LooseFile>,
-    modules: &[GameDataModule],
-    conds: &[PartConditions],
-    skin_id: u32,
-    index: &GameIndex,
-    excluded: &[&str],
-) -> Vec<StockLock> {
-    let mut names = names.clone();
-    let mut raw: Vec<(String, u64, String)> = Vec::new();
-    for pc in conds {
-        let label = pc.kind.label();
-        for (wad, h) in &pc.requirements.stock_writes {
-            raw.push((norm_path(wad), *h, label.clone()));
-        }
-        if let PartKind::Skin { champion } = &pc.kind {
-            let path = format!("data/characters/{champion}/skins/skin{skin_id}.bin");
-            let h = path_hash(&path);
-            names.entry(h).or_insert(path);
-            if let Some(rel) = index.rel(&format!("{champion}.wad.client")) {
-                raw.push((norm_path(rel), h, label.clone()));
-            }
-        }
-        if matches!(pc.kind, PartKind::MapGameData | PartKind::UiGameData) {
-            for m in modules {
-                for owner in index.owners_of_excluding(m.target_hash, excluded) {
-                    raw.push((norm_path(owner), m.target_hash, label.clone()));
-                }
-            }
-        }
-    }
-    let mut by_key: BTreeMap<(String, u64), String> = BTreeMap::new();
-    for (wad, h, part) in raw {
-        let name = names.get(&h).cloned().unwrap_or_else(|| format!("{h:016x}"));
-        by_key.entry((wad, h)).or_insert_with(|| format!("{name} ({part})"));
-    }
-    by_key
-        .into_iter()
-        .map(|((wad, path_hash), label)| StockLock { wad, path_hash, label, loose: loose.get(&path_hash).copied() })
-        .collect()
 }

@@ -1,7 +1,7 @@
 //! Measuring stacks offline: every mod is read and planned once, then any combination of them is
 //! solved and dry-applied (`examples/stack_check.rs`). Nothing outside the state folder is written.
 
-pub use super::reduce::lowest_step;
+pub use super::reduce::solve_least_reduced;
 pub use crate::planning::prepare::MAX_REDUCTION;
 
 use super::env::StackEnv;

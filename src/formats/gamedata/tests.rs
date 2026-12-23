@@ -205,3 +205,75 @@ fn links_inside_a_structure_is_a_property() {
     let (_, rep) = apply(&bin, &edits("- Obj:\n    inner:\n      +links: new\n")).unwrap();
     assert_eq!(rep.skipped_details.len(), 1, "a text takes no items");
 }
+
+/// A document with the edits `edits` (a YAML list) of `target`.
+fn document(target: &str, edits: &str) -> String {
+    format!("version: 1\nmodules:\n- target: {target}\n  edits: [{edits}]\n")
+}
+
+/// Edits of two mods go together unless they change the same thing in different ways, however each of them
+/// writes the way to it.
+#[test]
+fn documents_are_joined_unless_they_change_the_same_thing() {
+    let obj = format!("0x{:08x}", fnv1a_32("Obj"));
+    let same_object = format!("{{'{obj}': {{mvalue: 2}}}}");
+    for (a, b, together) in [
+        ("{Obj: {mValue: 1}}", "{Obj: {mOther: 2}}", true),
+        ("{Obj: {mValue: 1}}", "{Other: {mValue: 2}}", true),
+        ("{Obj: {mValue: 1}}", "{Obj: {mValue: 1}}", true),
+        ("{Obj: {mValue: 1}}", "{Obj: {mValue: 2}}", false),
+        ("{Obj: {mValue: 1}}", same_object.as_str(), false),
+        // Inside of one structure.
+        ("{Obj: {inner: {a: 1}}}", "{Obj: {inner.b: 2}}", true),
+        ("{Obj: {inner: {a: 1}}}", "{Obj: {inner.a: 2}}", false),
+        ("{Obj: {inner: null}}", "{Obj: {inner.a: 2}}", false),
+        ("{Obj: {'list[0]': 1}}", "{Obj: {'list[1]': 1}}", true),
+        ("{Obj: {list: [1, 2]}}", "{Obj: {'list[0]': 1}}", false),
+        // Added to one list or map.
+        ("{Obj: {+list: [1]}}", "{Obj: {+list: [2]}}", true),
+        ("{Obj: {+list: [1, 3]}}", "{Obj: {+list: [3]}}", false),
+        ("{Obj: {+list: [1]}}", "{Obj: {-list: [1]}}", false),
+        ("{Obj: {+list: [1]}}", "{Obj: {list: [2]}}", false),
+        ("{Obj: {+list: [1]}}", "{Obj: {'list[0]': 5}}", true),
+        ("{Obj: {+map: {x: 1}}}", "{Obj: {+map: {y: 1}}}", true),
+        ("{Obj: {+map: {x: 1}}}", "{Obj: {+map: {x: 2}}}", false),
+        // Whole objects.
+        ("{objects: {New: {class: Cls}}}", "{objects: {Other: {class: Cls}}}", true),
+        ("{objects: {New: {class: Cls}}}", "{objects: {New: {class: Cls, set: {mValue: 1}}}}", false),
+        ("{objects: {Obj: {remove: true}}}", "{Obj: {mValue: 1}}", false),
+        // Dependencies.
+        ("{links: data/x.bin}", "{+links: [data/x.bin, data/y.bin]}", true),
+        ("{links: data/x.bin}", "{-links: DATA/x.bin}", false),
+    ] {
+        for (first, second) in [(a, b), (b, a)] {
+            let joined = join_game_data(&[document("data/a.bin", first), document("data/a.bin", second)]);
+            assert_eq!(joined.is_ok(), together, "{first} and {second}: {joined:?}");
+            // In different files nothing meets.
+            join_game_data(&[document("data/a.bin", first), document("data/b.bin", second)]).unwrap();
+        }
+    }
+    // One document may set a value twice, as it always could.
+    let twice = document("data/a.bin", "{Obj: {mValue: 1}}, {Obj: {mValue: 2}}");
+    join_game_data(&[twice, document("data/a.bin", "{Obj: {mOther: 1}}")]).unwrap();
+}
+
+/// The joined document does what the documents do, one after the other.
+#[test]
+fn a_joined_document_does_what_each_does() {
+    let documents = [
+        document("data/a.bin", "{Obj: {mValue: 9}}, {links: data/x.bin}"),
+        document("data/a.bin", "{objects: {New: {class: Cls, set: {mValue: 3}}}}"),
+        "modules:\n- target: data/a.bin\n  '+links': data/y.bin\n".to_string(),
+    ];
+    let edit_all = |documents: &[String]| {
+        let modules = documents.iter().flat_map(|d| parse_game_data_yaml(d).unwrap());
+        modules.fold(one_object_bin(), |bin, m| {
+            let (out, rep) = apply(&bin, &m.edits).unwrap();
+            assert!(rep.is_complete(), "{:?}", rep.skipped_details);
+            out
+        })
+    };
+    let one_by_one = edit_all(&documents);
+    assert_ne!(one_by_one, one_object_bin());
+    assert!(edit_all(&[join_game_data(&documents).unwrap()]) == one_by_one);
+}

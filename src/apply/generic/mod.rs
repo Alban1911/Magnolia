@@ -28,7 +28,8 @@ use crate::packing::fit::{PayloadKind, PayloadSize};
 use crate::packing::pathsynth::RefPaths;
 use crate::packing::slotprep::raw_slot_ok;
 use crate::planning::overrides::{
-    self, AssignFailure, AssignOptions, BinPlacement, OverrideInput, OverridePlan, Placement, PlanEnv, SlotAssignment,
+    self, AssignFailure, AssignOptions, AssignedSlot, BinPlacement, Given, OverrideInput, OverridePlan, Placement,
+    PlanEnv, SlotAssignment, Stored,
 };
 use crate::planning::stack_solver::pool::{PoolItem, SizeRefusal};
 use crate::planning::stack_solver::view::PoolView;
@@ -105,9 +106,10 @@ fn try_assign(
     shaders: &BTreeMap<String, String>,
 ) -> Result<std::result::Result<SlotAssignment, AssignFailure>> {
     let usable = |i: usize, _: &ContainerSlot| free[i];
-    let mut res = overrides::assign_with_shaders(plan, cw, &usable, AssignOptions { tight: false, paths }, shaders)?;
+    let opts = |tight| AssignOptions { tight, paths, given: None };
+    let mut res = overrides::assign_with_shaders(plan, cw, &usable, opts(false), shaders)?;
     if matches!(&res, Err(f) if f.hosting_stage) {
-        res = overrides::assign_with_shaders(plan, cw, &usable, AssignOptions { tight: true, paths }, shaders)?;
+        res = overrides::assign_with_shaders(plan, cw, &usable, opts(true), shaders)?;
     }
     Ok(res)
 }
@@ -134,6 +136,8 @@ pub(crate) struct GenericPart<'e> {
     /// Entries of the part.
     entries: usize,
     ignored: Option<String>,
+    /// The BINs made for their stock slots so far.
+    stored: Stored,
 }
 
 impl<'e> GenericPart<'e> {
@@ -161,7 +165,7 @@ impl<'e> GenericPart<'e> {
             bail!(SizeRefusal(e));
         }
         let ignored = loaded.ignored_files_warning().map(|w| format!("{WARN_LABEL}: {w}"));
-        Ok(GenericPart { index, live, plan, entries: loaded.entries.len(), ignored })
+        Ok(GenericPart { index, live, plan, entries: loaded.entries.len(), ignored, stored: Stored::default() })
     }
 
     /// Pool key of plan file `i`.
@@ -170,25 +174,48 @@ impl<'e> GenericPart<'e> {
         pool_key(&f.wad_rel, f.path_hash)
     }
 
-    /// Assign the plan to slots of `view`: those reserved for the part first, then the others too.
-    /// The files are packed into the slots they may use, so the plan counts only once the slots it
-    /// uses, taken alone, give it again: that is all the directives record.
+    /// What `view` tells about the plan's files, when it is for real.
+    fn given(&self, view: &PoolView) -> Option<Given<'_>> {
+        if view.union {
+            return None;
+        }
+        let keys = || (0..self.plan.files.len()).map(|i| (i, self.key(i)));
+        let slots: HashMap<usize, u64> =
+            keys().filter_map(|(i, key)| Some((i, view.slot_hash(view.slot_for(key)?)))).collect();
+        let level = |levels: &HashMap<u64, i32>| {
+            keys().filter_map(|(i, key)| Some((i, *levels.get(&key)?))).collect::<HashMap<usize, i32>>()
+        };
+        let levels = view.levels.as_ref().map(level);
+        (!slots.is_empty() || levels.is_some()).then_some(Given { slots, levels, stored: &self.stored })
+    }
+
+    /// Assign the plan to slots of `view`: each file to the one reserved for it; if that does not work any
+    /// more, all of them to those reserved for the part, then to the others too.
+    /// Files without a slot of their own are packed into the slots they may use, so the plan counts only
+    /// once the slots it uses, taken alone, give it again: that is all the directives record.
     fn assign(&self, view: &PoolView) -> Result<SlotAssignment> {
         let n = view.slots.slots.len();
         let reserved = view.reserved();
-        let mut tries: Vec<Vec<bool>> = Vec::new();
+        let given = self.given(view);
+        let mut tries: Vec<(Option<&Given>, Vec<bool>)> = Vec::new();
+        if given.is_some() {
+            tries.push((given.as_ref(), vec![true; n]));
+        }
         if !reserved.is_empty() {
-            tries.push((0..n).map(|i| reserved.contains(&i)).collect());
+            tries.push((None, (0..n).map(|i| reserved.contains(&i)).collect()));
         }
         if reserved.len() < n || tries.is_empty() {
-            tries.push(vec![true; n]);
+            tries.push((None, vec![true; n]));
         }
+        let own = |s: &AssignedSlot| view.slot_for(self.key(s.files[0])) == view.index_of(s.slot_hash);
         let mut why = Vec::new();
-        for mut free in tries {
+        for (given, mut free) in tries {
             // The quick check refuses most of what does not fit.
-            if let Err(f) = try_assign(&self.plan, &view.slots, &free, view.paths(), &view.shaders)? {
-                why = f.reasons;
-                continue;
+            if given.is_none() {
+                if let Err(f) = try_assign(&self.plan, &view.slots, &free, view.paths(), &view.shaders)? {
+                    why = f.reasons;
+                    continue;
+                }
             }
             loop {
                 // The final assignment, with the tighter in-place check (may host fewer BINs).
@@ -197,14 +224,14 @@ impl<'e> GenericPart<'e> {
                     &self.plan,
                     &view.slots,
                     &usable,
-                    AssignOptions { tight: true, paths: view.paths() },
+                    AssignOptions { tight: true, paths: view.paths(), given },
                     &view.shaders,
                 )? {
                     Ok(a) => {
                         let mut used = vec![false; n];
                         a.slots.iter().filter_map(|s| view.index_of(s.slot_hash)).for_each(|i| used[i] = true);
                         // Only what the part needs is asked of the union view: any plan does.
-                        if view.union || used == free {
+                        if view.union || used == free || (given.is_some() && a.slots.iter().all(own)) {
                             return Ok(a);
                         }
                         // Fewer slots each time round.
@@ -253,6 +280,17 @@ impl<'e> GenericPart<'e> {
             })
             .collect()
     }
+
+    /// See [`PlannedPart::levels`].
+    fn levels(&self, asg: &SlotAssignment) -> Vec<(u64, i32)> {
+        let level = |(&i, b): (&usize, &BinPlacement)| match b {
+            BinPlacement::InPlace { level, .. } => Some((self.key(i), *level)),
+            BinPlacement::Hosted { .. } => None,
+        };
+        let mut levels: Vec<(u64, i32)> = asg.bins.iter().filter_map(level).collect();
+        levels.sort_unstable();
+        levels
+    }
 }
 
 impl PartPlanner for GenericPart<'_> {
@@ -284,9 +322,11 @@ impl PartPlanner for GenericPart<'_> {
             entry: (LABEL.to_string(), 0),
             tag: "gen".to_string(),
             items,
+            levels: asg.as_ref().map(|a| self.levels(a)),
             shader_needs: Vec::new(),
             directives,
             stock_writes: plan.stock_writes(),
+            follows: plan.follows(),
             warnings,
             // Only the files whose skipping the player could notice (the game keeps the original)
             // count on the mod's card; inert files change nothing either way and are reported by a

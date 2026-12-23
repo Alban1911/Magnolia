@@ -92,6 +92,8 @@ pub struct PoolView<'c> {
     pub splits: Vec<BinSplit>,
     /// Keys of the BINs the solver found no slot for whole.
     pub to_split: HashSet<u64>,
+    /// See `PartRequirements::levels`, by payload key.
+    pub levels: Option<HashMap<u64, i32>>,
     /// Custom shader host assignments for this mod (`orig objectPath lower -> host objectPath`).
     pub shaders: BTreeMap<String, String>,
     /// Every slot of every container a part could ever get: planning in it tells what the part
@@ -133,6 +135,7 @@ impl<'c> PoolView<'c> {
             assigned,
             splits: Vec::new(),
             to_split: HashSet::new(),
+            levels: None,
             shaders: BTreeMap::new(),
             union: false,
         }
@@ -141,6 +144,12 @@ impl<'c> PoolView<'c> {
     /// Return this view with custom shader host assignments set.
     pub fn with_shaders(mut self, shaders: BTreeMap<String, String>) -> Self {
         self.shaders = shaders;
+        self
+    }
+
+    /// Return this view with what is known of the part from planning it before.
+    pub fn with_levels(mut self, levels: Option<&Vec<(u64, i32)>>) -> Self {
+        self.levels = levels.map(|l| l.iter().copied().collect());
         self
     }
 

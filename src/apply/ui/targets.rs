@@ -2,7 +2,7 @@
 
 use super::claim::{claim, Claim};
 use super::harvest::{harvest_schema, Harvest};
-use super::{owner_list, stock_contents, BinUnit, Owner, UiEnv};
+use super::{owner_list, stock_contents, stock_owners, BinUnit, Owner, UiEnv};
 use crate::apply::{group_edits_by_target, TargetEdits};
 use crate::catalog::Catalog;
 use crate::formats::gamedata::{apply_module_edits_with_refs, list_lines, GameDataModule};
@@ -13,7 +13,7 @@ use crate::packing::pack::detect_mounted_containers;
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 use serde_yaml::Value as YVal;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
 /// The edited targets of a mod and the files they reference.
@@ -31,8 +31,8 @@ pub(super) struct Edited<'a> {
     pub(super) summary: Vec<String>,
 }
 
-/// The files of a mod its UI part takes (indices into `loaded.entries`, sorted): those its edited
-/// targets reference, directly or through its own BINs. `classify::split_mod` hands the part exactly
+/// The files of a mod its UI part takes (indices into `loaded.entries`, sorted): its own versions of the edited
+/// targets, and those they reference, directly or through its own BINs. `classify::split_mod` hands the part exactly
 /// these. `other_mounts`: the mounts other active mods replace.
 pub(crate) fn ui_claim(
     loaded: &LoadedMod,
@@ -84,7 +84,8 @@ pub(super) fn edit_targets<'a>(loaded: &'a LoadedMod, modules: &[GameDataModule]
     Ok(Edited { mounted, not_stock, bins, target_wads, claim, warnings, summary })
 }
 
-/// Find every target BIN of `modules` in the installed WADs, but those of `not_stock`.
+/// Find every target BIN of `modules` in the installed WADs, but those of `not_stock`. A file of the mod
+/// takes the place of what they hold: the edits apply on top of it.
 fn locate_targets(
     loaded: &LoadedMod,
     modules: &[GameDataModule],
@@ -92,16 +93,16 @@ fn locate_targets(
     not_stock: &[String],
 ) -> Result<Vec<Target>> {
     let not_stock: Vec<&str> = not_stock.iter().map(String::as_str).collect();
-    let shipped: HashSet<u64> = loaded.entries.iter().map(|e| e.path_hash).collect();
+    let shipped: HashMap<u64, &[u8]> = loaded.entries.iter().map(|e| (e.path_hash, e.data.as_slice())).collect();
     let mut targets: Vec<Target> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut problems: Vec<String> = Vec::new();
     for TargetEdits { hash, target: path, edits } in group_edits_by_target(modules.to_vec()) {
-        if shipped.contains(&hash) {
-            problems.push(format!("{path}: the mod ships this file AND edits it in game_data.yaml (ambiguous)"));
-            continue;
-        }
-        let mut contents = stock_contents(index, hash, &not_stock, &format!("target {path}"))?;
+        let mut contents = match shipped.get(&hash) {
+            Some(own) => vec![(own.to_vec(), stock_owners(index, hash, &not_stock))],
+            None => stock_contents(index, hash, &not_stock, &format!("target {path}"))?,
+        };
+        contents.retain(|(_, owners)| !owners.is_empty());
         if contents.is_empty() {
             missing.push(format!("{path} ({hash:016x})"));
             continue;
@@ -175,7 +176,7 @@ fn apply_edits(
             src.len(),
             bytes.len()
         ));
-        bins.push(BinUnit { label: t.path.clone(), hash: t.hash, owners: owners.clone(), bytes });
+        bins.push(BinUnit { label: t.path.clone(), hash: t.hash, owners: owners.clone(), bytes, stock: false });
     }
     if !failures.is_empty() {
         bail!(

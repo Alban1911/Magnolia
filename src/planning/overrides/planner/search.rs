@@ -56,6 +56,9 @@ struct Search<'s, 'a, 'e> {
     owners: HashMap<u64, Vec<usize>>,
 }
 
+/// The bytes of a stock BIN, and why it cannot be rewritten, when it cannot.
+type ToRewrite = (Vec<u8>, Option<String>);
+
 /// Is `c` the plan's file `f` itself?
 fn is_file(c: &StockBinRef, f: &PlannedFile) -> bool {
     f.path_hash == c.bin_path_hash && norm_path(&f.wad_rel) == norm_path(&c.wad_rel)
@@ -119,10 +122,7 @@ impl Search<'_, '_, '_> {
         for c in env.index.files_naming(&wads, &keys)? {
             self.note_fixed(&c);
         }
-        let mut rewritten: BTreeSet<usize> = BTreeSet::new();
-        for c in &bins {
-            rewritten.extend(self.pull_in(c)?);
-        }
+        let mut rewritten = self.pull_in(&bins)?;
         let files = self.p.plan.files.iter().enumerate();
         rewritten.extend(files.filter(|(_, f)| f.input.is_some() && f.is_bin()).map(|(j, _)| j));
         Ok(self.count_references(rewritten.into_iter().collect()))
@@ -185,45 +185,70 @@ impl Search<'_, '_, '_> {
         follows
     }
 
-    /// The plan's file for the stock BIN `c` if it must be rewritten (the mod's version of it, or the
-    /// stock one, added here).
-    fn pull_in(&mut self, c: &StockBinRef) -> Result<Option<usize>> {
-        let label = label_of(&c.wad_rel, None, c.bin_path_hash);
-        let follows = self.followed_by(c, &label);
-        if follows.is_empty() {
-            return Ok(None);
+    /// The plan's files for those of the stock BINs `bins` that must be rewritten: the mod's version of each,
+    /// or the stock one, added here.
+    fn pull_in(&mut self, bins: &[StockBinRef]) -> Result<BTreeSet<usize>> {
+        let mut follow: Vec<(&StockBinRef, String, BTreeSet<usize>)> = Vec::new();
+        for c in bins {
+            let label = label_of(&c.wad_rel, None, c.bin_path_hash);
+            let follows = self.followed_by(c, &label);
+            if !follows.is_empty() {
+                follow.push((c, label, follows));
+            }
         }
-        let key = (norm_path(&c.wad_rel), c.bin_path_hash);
-        let chunk = (key.0.clone(), c.toc_entry.off);
-        if let Some(&j) = self.by_key.get(&key) {
-            return Ok(Some(j));
+        // Reading them takes most of the time: side by side.
+        let this = &*self;
+        let read: Vec<Option<Result<ToRewrite>>> = follow
+            .par_iter()
+            .map(|(c, label, _)| this.planned(c).is_none().then(|| this.read_to_rewrite(c, label)))
+            .collect();
+        let mut out = BTreeSet::new();
+        for ((c, _, follows), read) in follow.into_iter().zip(read) {
+            // One added just now may be stored with it.
+            if let Some(j) = self.planned(c) {
+                out.insert(j);
+                continue;
+            }
+            let (bytes, why) = read.expect("read when the plan had no file for it")?;
+            if let Some(why) = why {
+                for t in follows {
+                    self.named.refuse(t, why.clone());
+                }
+                continue;
+            }
+            let aliases = self.p.env.index.chunk_aliases(&c.wad_rel, &c.toc_entry)?;
+            let bin = PlannedFile::stock_bin(&c.wad_rel, c.toc_entry, bytes, aliases);
+            let j = self.p.plan.files.len();
+            let wad = norm_path(&c.wad_rel);
+            if !bin.is_relocated() {
+                self.writers.insert((wad.clone(), c.toc_entry.off), j);
+            }
+            self.by_key.insert((wad, c.bin_path_hash), j);
+            self.p.plan.files.push(bin);
+            out.insert(j);
+        }
+        Ok(out)
+    }
+
+    /// The plan's file that is written for the stock BIN `c`, if there is one.
+    fn planned(&self, c: &StockBinRef) -> Option<usize> {
+        let wad = norm_path(&c.wad_rel);
+        if let Some(&j) = self.by_key.get(&(wad.clone(), c.bin_path_hash)) {
+            return Some(j);
         }
         // Its chunk is already written by the plan (an alias path): that write is the referrer.
-        if let Some(&j) = self.writers.get(&chunk).filter(|&&j| self.p.plan.files[j].is_bin()) {
-            return Ok(Some(j));
-        }
-        let index = self.p.env.index;
-        let bytes = index.read_entry(&c.wad_rel, &c.toc_entry)?;
+        self.writers.get(&(wad, c.toc_entry.off)).copied().filter(|&j| self.p.plan.files[j].is_bin())
+    }
+
+    /// The stock BIN `c`, and why it cannot be rewritten, when it cannot.
+    fn read_to_rewrite(&self, c: &StockBinRef, label: &str) -> Result<ToRewrite> {
+        let bytes = self.p.env.index.read_entry(&c.wad_rel, &c.toc_entry)?;
         let why = match probe_references(&bytes, &c.exact) {
             Ok(probe) if probe.left.is_empty() && !probe.refs.is_empty() => None,
-            Ok(_) => Some(unchangeable(&label)),
-            Err(e) => Some(unparseable(&label, &e)),
+            Ok(_) => Some(unchangeable(label)),
+            Err(e) => Some(unparseable(label, &e)),
         };
-        if let Some(why) = why {
-            for t in follows {
-                self.named.refuse(t, why.clone());
-            }
-            return Ok(None);
-        }
-        let aliases = index.chunk_aliases(&c.wad_rel, &c.toc_entry)?;
-        let bin = PlannedFile::stock_bin(&c.wad_rel, c.toc_entry, bytes, aliases);
-        let j = self.p.plan.files.len();
-        self.by_key.insert(key, j);
-        if !bin.is_relocated() {
-            self.writers.insert(chunk, j);
-        }
-        self.p.plan.files.push(bin);
-        Ok(Some(j))
+        Ok((bytes, why))
     }
 
     /// Count the references of `bins` to the moving files, by a trial rewrite. Returns those of

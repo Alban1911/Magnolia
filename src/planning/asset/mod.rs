@@ -33,7 +33,8 @@ mod rename;
 pub use analysis::{unhandled_message, FileOrigin, SkinAnalysis, SkinFile, StockSlot};
 pub use claim::{analyze_skin, skin_claim};
 pub use detect::{
-    chosen_skin_bins, detect_skin_bins, detect_skin_bins_with, skin_bin_path, DetectedSkinBin, MAX_PROBED_SKIN_ID,
+    characters_in, chosen_skin_bins, detect_skin_bins, detect_skin_bins_with, skin_bin_path, DetectedSkinBin,
+    MAX_PROBED_SKIN_ID,
 };
 pub use kind::{classify_asset, AssetKind};
 pub(crate) use refs::forget_scanned;

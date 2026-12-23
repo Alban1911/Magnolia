@@ -5,15 +5,19 @@ use super::containers::{check_catalog, spawn_catalog_refresh};
 use super::dialogs::{pick_game_folder, pick_mod_files};
 use super::http::{Request, Response};
 use super::jobs::{spawn_apply_job, spawn_restore_job, trigger_reconcile};
+use super::last_match::note_last_match;
 use super::library::{delete_mod, earlier_version, edit_mod, import_mod, replace_mod, turn_on, Imported};
 use super::messages::{Problem, LEAGUE_RUNS};
-use super::preview::thumbnail;
-use super::settings::change_settings;
+use super::preview::{portrait, thumbnail};
+use super::settings::{change_look, change_settings};
 use super::state::SharedApp;
+use super::update::prepare;
 use super::view::page_state;
 use crate::apply::state::is_league_running;
+use crate::log;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -24,6 +28,8 @@ pub(super) const APP_JS: &str = include_str!("page/app.js");
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/magnolia.png");
 /// Placeholder in `index.html` for the token of this launch.
 pub(super) const TOKEN_PLACEHOLDER: &str = "__MAGNOLIA_TOKEN__";
+/// The class of the page: `dark` or nothing.
+pub(super) const THEME_PLACEHOLDER: &str = "__MAGNOLIA_THEME__";
 
 /// A request that was refused: HTTP status and why.
 struct Refused(&'static str, String);
@@ -40,18 +46,28 @@ fn not_now(e: impl std::fmt::Display) -> Refused {
 
 pub(super) fn answer(app: &Arc<SharedApp>, request: &Request) -> Response {
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/") => Response::ok("text/html; charset=utf-8", INDEX_HTML.replace(TOKEN_PLACEHOLDER, &app.token)),
+        ("GET", "/") => {
+            let theme = if app.settings.lock().unwrap().look.dark { "dark" } else { "" };
+            let page = INDEX_HTML.replace(TOKEN_PLACEHOLDER, &app.token).replace(THEME_PLACEHOLDER, theme);
+            Response::ok("text/html; charset=utf-8", page)
+        }
         ("GET", "/style.css") => Response::ok("text/css; charset=utf-8", STYLE_CSS),
         ("GET", "/app.js") => Response::ok("text/javascript; charset=utf-8", APP_JS),
         ("GET", "/logo.png") => Response::ok("image/png", LOGO_PNG),
         ("GET", "/api/state") => Response::json(&page_state(app)),
-        ("GET", path) => match path.strip_prefix("/api/thumb/").and_then(|id| thumbnail(app, id)) {
-            Some((content_type, bytes)) => Response::ok(content_type, bytes),
-            None => Response::not_found(),
-        },
+        ("GET", path) => {
+            let picture = match path.strip_prefix("/champion/") {
+                Some(champion) => portrait(app, champion).map(|bytes| ("image/jpeg", bytes)),
+                None => path.strip_prefix("/api/thumb/").and_then(|id| thumbnail(app, id)),
+            };
+            picture.map_or_else(Response::not_found, |(content_type, bytes)| Response::ok(content_type, bytes))
+        }
         ("POST", path) => match post(app, path, &request.body) {
             Some(Ok(value)) => Response::json(&value),
-            Some(Err(Refused(status, why))) => Response::error(status, why),
+            Some(Err(Refused(status, why))) => {
+                log::warn(format!("{path}: {why}"));
+                Response::error(status, why)
+            }
             None => Response::not_found(),
         },
         _ => Response::not_found(),
@@ -78,6 +94,10 @@ fn post(app: &Arc<SharedApp>, path: &str, body: &[u8]) -> Option<Result<Value, R
         "/api/patcher/stop" => spawn_restore_job(app.clone()).map(|()| page_state(app)).map_err(not_now),
         "/api/catalog/refresh" => with_body(refresh_catalog),
         "/api/settings" => with_body(settings),
+        "/api/look" => with_body(|app, body| {
+            change_look(app, body);
+            Ok(page_state(app))
+        }),
         // Saved with the other settings, not before.
         "/api/browse-game-dir" => pick_game_folder()
             .map(|dir| json!({ "dir": dir }))
@@ -85,11 +105,35 @@ fn post(app: &Arc<SharedApp>, path: &str, body: &[u8]) -> Option<Result<Value, R
         "/api/open-folder" => {
             let dir = app.mods_dir();
             let _ = std::fs::create_dir_all(&dir);
-            let _ = Command::new("explorer").arg(&dir).spawn();
+            explore("", &dir);
             Ok(json!({ "ok": true }))
         }
+        "/api/open-log" => {
+            note_last_match(app);
+            explore("/select,", &log::path(&app.state_dir));
+            Ok(json!({ "ok": true }))
+        }
+        "/api/update" => update(app),
+        "/api/open-release" => {
+            if let Some(release) = &*app.update.lock().unwrap() {
+                explore("", Path::new(&release.page()));
+            }
+            Ok(json!({ "ok": true }))
+        }
+        // An error of the page itself.
+        "/api/page-error" => with_body(|_, body| {
+            log::error(format!("page: {}", text(body, "text")));
+            Ok(json!({ "ok": true }))
+        }),
         _ => return None,
     })
+}
+
+/// Show `path` in the Explorer (`how` is `/select,` to mark a file in its folder), which can't open a path
+/// that starts with `\\?\`.
+fn explore(how: &str, path: &Path) {
+    let path = path.to_string_lossy();
+    let _ = Command::new("explorer").raw_arg(format!("{how}\"{}\"", path.trim_start_matches(r"\\?\"))).spawn();
 }
 
 fn text<'v>(body: &'v Value, key: &str) -> &'v str {
@@ -189,16 +233,22 @@ fn import(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     for path in paths.map(PathBuf::from) {
         match import_mod(app, &path) {
             Ok(Imported::New(m)) => {
+                log::info(format!(
+                    "imported {} {} ({})",
+                    m.name,
+                    m.version,
+                    m.champion.as_deref().unwrap_or(&m.category)
+                ));
                 let earlier = earlier_version(&app.mods.lock().unwrap(), &m).map(|o| o.id.clone());
                 new.push(json!({ "id": m.id, "earlier": earlier }));
             }
             Ok(Imported::Already(m)) => already.push(m.name),
             Err(e) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                problems.push(Problem::new(
-                    format!("{name} could not be imported. It isn't a mod file Magnolia can read."),
-                    &e,
-                ));
+                let text = format!("{name} could not be imported. It isn't a mod file Magnolia can read.");
+                let problem = Problem::new(text, &e);
+                log::warn(&problem);
+                problems.push(problem);
             }
         }
     }
@@ -213,6 +263,13 @@ fn import(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
 fn refresh_catalog(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     let deep = body.get("deep").and_then(Value::as_bool).unwrap_or(false);
     spawn_catalog_refresh(app.clone(), deep, "asked for in the settings").map_err(not_now)?;
+    Ok(page_state(app))
+}
+
+/// The page closes the window next, which runs the setup.
+fn update(app: &Arc<SharedApp>) -> Result<Value, Refused> {
+    unless_league_runs(app)?;
+    prepare(app).map_err(not_now)?;
     Ok(page_state(app))
 }
 

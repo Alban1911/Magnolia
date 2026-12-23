@@ -7,6 +7,7 @@ use super::library::LibraryMod;
 use super::messages::Problem;
 use super::notes::Notes;
 use super::settings::UiSettings;
+use super::update::{Release, Setup};
 use crate::apply::state::{applied_by_another_copy, is_league_running};
 use crate::catalog::Catalog;
 use crate::files::write_atomic;
@@ -51,6 +52,9 @@ pub(super) struct SharedApp {
     /// Per active mod (normalized mod path): its other apply notes, condensed for its card
     /// ([`summarize_mod_warnings`]). Persisted in `mod_notes.json` for the same reason.
     pub(super) mod_notes: Mutex<BTreeMap<String, Notes>>,
+    /// A newer version of Magnolia, and its setup once the user asked for it.
+    pub(super) update: Mutex<Option<Release>>,
+    pub(super) setup: Mutex<Option<Setup>>,
     /// Random per launch: the served page carries it and sends it with every API request, so other
     /// web pages (which cannot read the page) cannot drive the local server.
     pub(super) token: String,

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="__MAGNOLIA_THEME__">
 <head>
   <meta charset="UTF-8" />
   <meta name="magnolia-token" content="__MAGNOLIA_TOKEN__" />
@@ -68,7 +68,18 @@
       </div>
     </div>
 
-    <div class="filter-group" id="filterGroup"></div>
+    <div class="filters">
+      <div class="filter-group" id="filterGroup"></div>
+      <div class="filter-group" id="layoutGroup" hidden>
+        <button class="filter-btn" data-layout="champions" title="Show the champions" aria-label="Show the champions">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+        </button>
+        <button class="filter-btn" data-layout="list" title="Show all skins" aria-label="Show all skins">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="filter-group" id="championGroup" hidden></div>
 
     <div id="content"></div>
   </main>
@@ -187,12 +198,20 @@
         <div class="mode-list"><label><input id="reduceTextures" type="checkbox" /> Lower texture quality when a mod doesn't fit</label></div>
       </div>
       <div class="field">
+        <label>Closing <span class="tip" title="On: League has its own files whenever Magnolia is not open, also after Windows shuts down. Leave Magnolia open while you play.&#10;Off: the mods stay in the game until you stop the patcher.">?</span></label>
+        <div class="mode-list"><label><input id="stopOnClose" type="checkbox" /> Stop the patcher when Magnolia closes</label></div>
+      </div>
+      <div class="field">
         <label>Containers <span class="tip" id="catalogTip">?</span></label>
         <div class="input-row">
           <button id="catalogRefresh" class="btn btn-outline">Refresh</button>
           <div class="mode-list"><label title="Reads the list of patches on GitHub and downloads about 20 MB per patch from Riot."><input id="catalogDeep" type="checkbox" /> Also search newer patches (~20 MB each)</label></div>
         </div>
         <p class="hint" id="catalogNote"></p>
+      </div>
+      <div class="field">
+        <label>Log <span class="tip" title="What Magnolia did and what went wrong, with how your last match ended.&#10;Attach it when you report a problem: your user name is not in it.">?</span></label>
+        <button id="openLog" class="btn btn-outline">Show file</button>
       </div>
       <p id="settingsError" class="error" role="alert"></p>
       <div class="modal-actions">

@@ -646,3 +646,82 @@ fn sub_character_skin_bins_join_their_champion() {
     assert_eq!(parts.parts, vec![PartKind::Skin { champion: "testchamp".into() }]);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// The skin BIN of a companion whose stock slot has no room for a stub stays stock: the champion's skin BIN
+/// of the same skin loads the new version before and after it.
+#[test]
+fn a_companion_without_room_for_a_stub_is_loaded_around_its_stock_bin() {
+    const PET_ROOT: &str = "DATA/Characters/Testchamppet/Testchamppet.bin";
+    const PETS: [&str; 2] =
+        ["data/characters/testchamppet/skins/skin0.bin", "data/characters/testchamppet/skins/skin1.bin"];
+    const OWNERS: [&str; 2] = [SKIN0, "data/characters/testchamp/skins/skin1.bin"];
+    let tiny = |deps: &[&str], id: u32| {
+        PropBin {
+            dependencies: deps.iter().map(|d| d.as_bytes().to_vec()).collect(),
+            classes: vec![0x77],
+            objects: vec![[&id.to_le_bytes()[..], &0u16.to_le_bytes()].concat()],
+            ..Default::default()
+        }
+        .to_bytes()
+    };
+    // The new version of the pet the skin BIN of each skin loads, if any.
+    let loaded_pets = |tag: &str, stock: [Vec<u8>; 2], m: LoadedMod| -> [Option<Vec<u8>>; 2] {
+        let root = fake_install_with(tag, PETS.into_iter().zip(stock).collect());
+        let index = GameIndex::build(&root).unwrap();
+        let catalog = test_catalog();
+        register_catalog(&catalog);
+        let env = StackEnv::new(&index, &catalog, "fr_FR");
+        let loaded = skin_of(&m, 0, &index);
+        let part = SkinPart::new(&loaded, "testchamp", 0, &index, &env.live).unwrap();
+        let view = view_of(&part, &env).unwrap();
+        part.plan(&view).expect("passes the checks before a write");
+        let plan = part.place(&view).unwrap();
+        let hosted = |path: &str| {
+            let f = plan.fills.iter().find(|f| f.ref_path == path).expect("a hosted BIN");
+            f.payload.bytes(&part.loaded).to_vec()
+        };
+        let out = [0, 1].map(|i| {
+            assert!(write_of(&plan.stock_writes, PETS[i]).is_none(), "{} stays stock", PETS[i]);
+            let w = write_of(&plan.stock_writes, OWNERS[i])?;
+            let owner = match w.kind {
+                WriteKind::Stub => hosted(w.link.split(" > ").next().unwrap()),
+                _ => w.payload.bytes(&part.loaded).to_vec(),
+            };
+            let links = PropBin::parse(&owner).unwrap().dependencies;
+            let links: Vec<String> = links.into_iter().map(|d| String::from_utf8(d).unwrap()).collect();
+            if !links.iter().any(|l| l == PETS[i]) {
+                return None;
+            }
+            let [.., first, stock, last] = &links[..] else { panic!("{links:?}") };
+            assert_eq!(stock, PETS[i], "{links:?}");
+            assert_ne!(first, last);
+            assert_eq!(hosted(first), hosted(last));
+            Some(hosted(first))
+        });
+        std::fs::remove_dir_all(&root).ok();
+        out
+    };
+
+    // The mod ships the pet's BIN, known by its hash only.
+    let stock = [tiny(&[PET_ROOT], 1), tiny(&[PET_ROOT], 2)];
+    let mut m = test_mod(SKIN0);
+    m.entries.push(ModEntry { path_hint: None, ..own(PETS[0], char_bin("Testchamppet", 0)) });
+    let [pet, other] = loaded_pets("around_mod", stock.clone(), m);
+    let pet = objects_of(&pet.expect("the skin BIN loads the pet's"));
+    assert!(pet.contains(&fnv1a_32("characters/testchamppet/skins/skin0")));
+    assert!(other.is_none(), "skin 1 is not touched");
+    // One that is the stock one needs nothing.
+    let mut m = test_mod(SKIN0);
+    m.entries.push(own(PETS[0], stock[0].clone()));
+    assert_eq!(loaded_pets("around_same", stock, m), [None, None]);
+
+    // The stock BINs of the pet name a file that moves: each follows in the skin that loads it, one the mod
+    // does not ship too.
+    let stock = [tiny(&[PET_ROOT, BODY], 1), tiny(&[PET_ROOT, BODY], 2)];
+    let pets = loaded_pets("around_stock", stock, test_mod(SKIN0));
+    for pet in pets {
+        let links = PropBin::parse(&pet.expect("the pet's BIN follows")).unwrap().dependencies;
+        assert_eq!(links[0], PET_ROOT.as_bytes());
+        assert!(links[1].starts_with(b"assets/magnolia/"), "names the new place of the file");
+    }
+}

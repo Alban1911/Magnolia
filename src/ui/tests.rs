@@ -1,4 +1,5 @@
 use super::checks::*;
+use super::close::*;
 use super::containers::*;
 use super::http::*;
 use super::jobs::*;
@@ -7,8 +8,10 @@ use super::messages::*;
 use super::notes::*;
 use super::routes::*;
 use super::settings::*;
+use super::signature::signer;
 use super::startup::*;
 use super::state::*;
+use super::update::{download, newer, open_signed};
 use super::view::*;
 use crate::apply::state::tests::shared::Applied;
 use crate::catalog::Catalog;
@@ -37,8 +40,8 @@ fn requests_need_host_origin_and_token() {
         "tok"
     )
     .is_none());
-    // Page, logo and thumbnails need no token (an <img> cannot send it).
-    for p in ["/", "/style.css", "/app.js", "/logo.png", "/api/thumb/x"] {
+    // Page, logo, portraits and thumbnails need no token (an <img> cannot send it).
+    for p in ["/", "/style.css", "/app.js", "/logo.png", "/champion/x", "/api/thumb/x"] {
         assert!(request_refusal("GET", p, &h(&[("host", "127.0.0.1:4242")]), 4242, "tok").is_none(), "{p}");
     }
     // DNS rebinding (foreign Host), cross-site Origin, missing or wrong token: refused.
@@ -58,6 +61,7 @@ fn requests_need_host_origin_and_token() {
     assert!(request_refusal("POST", "/api/thumb/x", &h(&[("host", "127.0.0.1:4242")]), 4242, "tok").is_some());
     // The served page carries the token, and tokens differ per launch.
     assert_eq!(INDEX_HTML.matches(TOKEN_PLACEHOLDER).count(), 1);
+    assert_eq!(INDEX_HTML.matches(THEME_PLACEHOLDER).count(), 1);
     let (a, b) = (launch_token(), launch_token());
     assert_eq!(a.len(), 64);
     assert_ne!(a, b);
@@ -104,6 +108,8 @@ fn test_app(name: &str) -> (SharedApp, PathBuf) {
             locale: "fr_FR".into(),
             disabled_modes: Some(vec!["map453".into()]),
             allow_reduced_textures: false,
+            stop_on_close: true,
+            look: Look::default(),
         }),
         job: Mutex::new(JobStatus::default()),
         patcher_active: Mutex::new(false),
@@ -117,9 +123,31 @@ fn test_app(name: &str) -> (SharedApp, PathBuf) {
         modes: Mutex::new(vec![GameMode::SummonersRift, GameMode::Aram, GameMode::OtherMap(453)]),
         mode_warnings: Mutex::new(BTreeMap::new()),
         mod_notes: Mutex::new(BTreeMap::new()),
+        update: Mutex::default(),
+        setup: Mutex::default(),
         token: "t".into(),
     };
     (app, dir)
+}
+
+/// The look of the page is saved, one choice at a time, and changes nothing else.
+#[test]
+fn look_is_saved() {
+    let (app, dir) = test_app("look");
+    let read = |json: &str| serde_json::from_str::<UiSettings>(json).unwrap().look;
+    let old = read(r#"{"game_dir":"C:/x","locale":"fr_FR"}"#);
+    assert!(!old.dark && !old.skin_list, "settings of older versions");
+    assert!(read(r#"{"game_dir":"C:/x","locale":"fr_FR","look":{"dark":true}}"#).dark);
+
+    *app.patcher_active.lock().unwrap() = true;
+    change_look(&app, &serde_json::json!({"skin_list": true}));
+    change_look(&app, &serde_json::json!({"dark": true}));
+    change_look(&app, &serde_json::json!({"dark": "no"}));
+    assert_eq!(page_state(&app)["settings"]["look"], serde_json::json!({"dark": true, "skin_list": true}));
+    let saved = read(&fs::read_to_string(dir.join("ui_settings.json")).unwrap());
+    assert!(saved.dark && saved.skin_list);
+    assert!(!*app.sync_pending.lock().unwrap());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The reduced-texture setting: on by default, saved and read back, and changing it (only then)
@@ -147,6 +175,15 @@ fn reduced_texture_setting_is_saved_and_resyncs() {
     );
     assert_eq!(saved.disabled_modes, Some(vec!["map453".to_string()]));
 
+    // Closing stops the patcher unless the user turned that off.
+    assert!(saved.stop_on_close);
+    change_settings(&app, &serde_json::json!({"stop_on_close": false})).unwrap();
+    assert_eq!(page_state(&app)["settings"]["stop_on_close"], false);
+    let off: UiSettings = serde_json::from_slice(&fs::read(dir.join("ui_settings.json")).unwrap()).unwrap();
+    assert!(!off.stop_on_close && off.allow_reduced_textures);
+    let old: UiSettings = serde_json::from_str(r#"{"game_dir":"C:/x","locale":"fr_FR"}"#).unwrap();
+    assert!(old.stop_on_close, "settings of older versions");
+
     // Patcher on: only a change re-syncs, either way.
     *app.patcher_active.lock().unwrap() = true;
     for (value, sync) in [(true, false), (false, true), (false, false), (true, true)] {
@@ -165,6 +202,9 @@ fn page_has_the_reduced_texture_toggle() {
     assert!(INDEX_HTML.contains("Lower texture quality when a mod doesn't fit"));
     assert!(APP_JS.contains("getElementById('reduceTextures').checked = !!state.settings.allow_reduced_textures"));
     assert!(APP_JS.contains("allow_reduced_textures: document.getElementById('reduceTextures').checked"));
+    assert_eq!(INDEX_HTML.matches(r#"id="stopOnClose""#).count(), 1);
+    assert!(APP_JS.contains("getElementById('stopOnClose').checked = !!state.settings.stop_on_close"));
+    assert!(APP_JS.contains("stop_on_close: document.getElementById('stopOnClose').checked"));
 }
 
 /// A refusal in plain words: the setting that may lift it only for size and while it is off, the
@@ -394,6 +434,9 @@ fn reduced_textures_are_condensed() {
         ]
     );
     assert_eq!(summarize_mod_warnings(&raw[1..2]).important, vec!["1 texture reduced to half size to fit."]);
+    let two = ["a.tex", "b.tex"].map(|f| note("a quarter of its size", f));
+    let two = summarize_mod_warnings(&two).important;
+    assert_eq!(two, vec!["2 textures reduced to a quarter of their size to fit (a.tex, b.tex)."]);
 }
 
 /// An app over the install of `s`, with its mod in the library, enabled, and the patcher on.
@@ -407,6 +450,8 @@ fn app_with(name: &str, s: &Applied) -> (Arc<SharedApp>, PathBuf) {
         locale: "fr_FR".into(),
         disabled_modes: None,
         allow_reduced_textures: false,
+        stop_on_close: true,
+        look: Look::default(),
     });
     app.patcher_active = Mutex::new(true);
     (Arc::new(app), dir)
@@ -503,6 +548,67 @@ fn a_shared_picture_is_left_to_the_newer_mod() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Mods that change different things about one file are both in the game, as one, whichever is turned on
+/// first; the page says so, and each can be turned off alone. Of two that change the same thing the last one
+/// stays.
+#[test]
+fn mods_that_change_a_file_differently_are_combined() {
+    let s = Applied::new("for_app_combine");
+    let (app, dir) = app_with("combine", &s);
+    s.edit("nine", 9);
+    s.edit("eight", 8);
+    let card = |id: &str| {
+        let state = page_state(&app);
+        let mods = state["mods"].as_array().unwrap();
+        mods.iter().find(|m| m["id"] == id).unwrap()["notes"].to_string()
+    };
+    let quiet = |job: &JobStatus| job.problems.is_empty() && job.notices.is_empty();
+    for (first, second) in [("m", "nine"), ("nine", "m")] {
+        flip(&app, &s, &[(first, true)]);
+        assert!(!card(first).contains("Combined"));
+        let (job, on) = flip(&app, &s, &[(second, true)]);
+        assert!(on == ["a", "m", "nine"] && quiet(&job), "{second} after {first}: {on:?} {job:?}");
+        assert!(s.shown() && s.shows("m") && s.number() == 9, "{second} after {first}");
+        assert!(card("m").contains("Combined with nine") && card("nine").contains("Combined with m"));
+        // Another mod comes and goes: they stay as they are.
+        for b in [true, false] {
+            let (job, on) = flip(&app, &s, &[("b", b)]);
+            assert!(on.len() == if b { 4 } else { 3 } && quiet(&job), "{job:?}");
+            assert!(s.shows("m") && s.number() == 9 && s.shows("b") == b);
+            assert!(card("m").contains("Combined with nine"));
+        }
+        // Without the one or the other.
+        let (job, on) = flip(&app, &s, &[(second, false)]);
+        assert!(on == ["a", first] && quiet(&job), "{on:?} {job:?}");
+        assert_eq!((s.shows("m"), s.number()), if first == "m" { (true, 5) } else { (false, 9) });
+        assert!(!card(first).contains("Combined"));
+        flip(&app, &s, &[(second, true), (first, false)]);
+        assert_eq!((s.shows("m"), s.number()), if first == "m" { (false, 9) } else { (true, 5) });
+        flip(&app, &s, &[(second, false)]);
+        assert!(!s.shows("m") && s.number() == 5);
+    }
+    let (job, on) = flip(&app, &s, &[("m", true), ("nine", true), ("eight", true)]);
+    assert_eq!(on, ["a", "m", "eight"], "{job:?}");
+    assert!(
+        job.problems.is_empty()
+            && job.notices.len() == 1
+            && job.notices[0].starts_with("nine was turned off, because eight was turned on after it"),
+        "{job:?}"
+    );
+    assert!(s.shown() && s.shows("m") && s.number() == 8);
+    // The library is lost: all that is in the game is in the new one.
+    fs::remove_file(app.lib_json_path()).unwrap();
+    app.mods.lock().unwrap().clear();
+    adopt_applied_mods(&app);
+    let names = |app: &SharedApp| {
+        let mut v: Vec<String> = app.mods.lock().unwrap().iter().map(|m| m.name.clone()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(&app), ["mod a", "mod eight", "mod m"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A mod that can't be installed is turned off with a reason; those that can are in the game, and the one
 /// that was there never left.
 #[test]
@@ -531,6 +637,33 @@ fn a_refused_mod_does_not_stop_the_others() {
     // Without any other mod the patcher stays on, with nothing in the game.
     let (_, on) = flip(&app, &s, &[("a", false), ("b", false), ("g", true)]);
     assert!(on.is_empty() && *app.patcher_active.lock().unwrap());
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A mod of lowered quality gets it back when others leave, if that is easy to see; a step or two are not
+/// worth planning everything again.
+#[test]
+fn quality_comes_back_when_it_shows() {
+    let s = Applied::with_textures("for_app_quality");
+    let (app, dir) = app_with("quality", &s);
+    app.settings.lock().unwrap().allow_reduced_textures = true;
+    let flip = |mods: &[(&str, bool)]| {
+        let (job, on) = flip(&app, &s, mods);
+        assert!(job.problems.is_empty(), "{job:?}");
+        on.concat()
+    };
+    assert_eq!((flip(&[("b", true)]), s.step("a"), s.step("b")), ("ab".to_string(), 0, 6));
+    assert_eq!((flip(&[("a", false)]), s.step("b")), ("b".to_string(), 0));
+    assert_eq!((flip(&[("u", true)]), s.step("b"), s.step("u")), ("bu".to_string(), 0, 1));
+    assert_eq!((flip(&[("b", false)]), s.step("u")), ("u".to_string(), 1));
+    // It stayed where it was, so there is room for the other one again.
+    assert_eq!((flip(&[("a", true)]), s.step("a"), s.step("u")), ("au".to_string(), 0, 1));
+    flip(&[("a", false)]);
+    // Without permission it does not stay at that step.
+    app.settings.lock().unwrap().allow_reduced_textures = false;
+    assert_eq!((flip(&[]), s.step("u")), ("u".to_string(), 0));
+    flip(&[("u", false)]);
     s.assert_stock();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -647,6 +780,78 @@ fn a_refused_stop_leaves_the_patcher_on() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Closing puts the stock files back, after the job under way, and leaves the switches as they are. Not
+/// when nobody waits for it any more, and not when the user wants the mods to stay.
+#[test]
+fn closing_stops_the_patcher() {
+    let s = Applied::new("for_app_close");
+    let (app, dir) = app_with("close", &s);
+    app.settings.lock().unwrap().stop_on_close = false;
+    assert!(!has_to_stop(&app));
+    app.settings.lock().unwrap().stop_on_close = true;
+    // Also when only the record says that mods are in the game.
+    *app.patcher_active.lock().unwrap() = false;
+    assert!(has_to_stop(&app));
+
+    app.job.lock().unwrap().running = true;
+    let asked = std::cell::Cell::new(0);
+    let twice = || asked.replace(asked.get() + 1) < 2;
+    assert_eq!(stop(&app, twice), Stopped::Cancelled);
+    assert!(s.shown());
+    let busy = app.clone();
+    let job = thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(200));
+        busy.job.lock().unwrap().running = false;
+    });
+    assert_eq!(stop(&app, || true), Stopped::Yes);
+    assert!(job.is_finished());
+    s.assert_stock();
+    assert!(!has_to_stop(&app) && app.mods.lock().unwrap()[0].enabled);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A game file another program holds: the mods stay, with the reason on the page, until it lets go.
+#[test]
+fn closing_says_when_the_patcher_could_not_stop() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let s = Applied::new("for_app_close_locked");
+    let (app, dir) = app_with("close_locked", &s);
+    let mut wads = Vec::new();
+    let mut folders = vec![s.game.clone()];
+    while let Some(folder) = folders.pop() {
+        for path in fs::read_dir(folder).unwrap().flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                wads.push(fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap());
+            }
+        }
+    }
+    assert_eq!(stop(&app, || true), Stopped::Failed);
+    assert!(!app.job.lock().unwrap().problems.is_empty() && has_to_stop(&app));
+    drop(wads);
+    assert_eq!(stop(&app, || true), Stopped::Yes);
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Mods that the last session left in the game are taken out at the start, and the page says so.
+#[test]
+fn the_next_start_stops_what_was_left() {
+    let s = Applied::new("for_app_left");
+    let (app, dir) = app_with("left", &s);
+    app.settings.lock().unwrap().stop_on_close = false;
+    assert!(!stop_what_was_left(&app));
+    app.settings.lock().unwrap().stop_on_close = true;
+    assert!(stop_what_was_left(&app));
+    let job = finished(&app);
+    assert!(job.problems.is_empty() && job.notices.len() == 1, "{job:?}");
+    assert_eq!(page_state(&app)["patcher_active"], false);
+    s.assert_stock();
+    assert!(!stop_what_was_left(&app));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A switch flipped while a sync runs that then fails gets its own pass, and the error stays.
 #[test]
 fn a_request_during_a_failing_sync_is_not_lost() {
@@ -719,5 +924,99 @@ fn damaged_files_are_set_aside() {
     assert!(read(&mut notes).is_empty());
     assert!(notes.len() == 1 && notes[0].contains("Import them again."), "{notes:?}");
     assert!(!path.exists() && dir.join("library.damaged.json").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What League's log says about a match: how it ended, and its errors with all their lines.
+#[test]
+fn a_league_log_tells_how_the_match_ended() {
+    use super::last_match::read_game_log;
+    let usual = "000000.000| ALWAYS| Logging started at 2026-12-23T13:28:27.741\n\
+                 000007.169|  ERROR| >>> BuffHashMap::HashToName - Match not found for hash 0c458c81\n";
+    let normal = format!("{usual}000024.817| ALWAYS| r3dRenderLayer::Close() exit\n");
+    assert_eq!(read_game_log(&normal), (true, Vec::new()));
+    let missing = "000009.000|  ERROR| Can't load emission skeleton: x.skl\n";
+    let corrupt = "000010.000| ALWAYS| ALE-9D171D1D FATAL ERROR - Installation is corrupt.\n\
+                   WadFile chunk verification failed\nChunk: 0f6f\n\n";
+    let (ended, errors) = read_game_log(&format!("{usual}{missing}{missing}{corrupt}"));
+    assert!(!ended);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0], "Can't load emission skeleton: x.skl");
+    assert!(errors[1].starts_with("ALE-9D171D1D") && errors[1].ends_with("Chunk: 0f6f"), "{}", errors[1]);
+    assert_eq!(read_game_log(""), (false, Vec::new()));
+}
+
+/// GitHub's answer about a release with the setup of `version`.
+fn github_says(tag: &str, version: &str) -> serde_json::Value {
+    let name = format!("Magnolia_Setup_{version}.exe");
+    serde_json::json!({ "tag_name": tag, "assets": [
+        { "name": "notes.txt", "browser_download_url": "https://x/notes.txt" },
+        { "name": name, "browser_download_url": format!("https://x/{name}") },
+    ] })
+}
+
+/// Only a higher version is an update, by its numbers and not by its letters.
+#[test]
+fn newer_releases_are_found() {
+    let found = |tag: &str, current: &str| newer(&github_says(tag, "1.10.0"), current).map(|r| r.version);
+    assert_eq!(found("1.10.0", "1.9.3").as_deref(), Some("1.10.0"));
+    assert_eq!(found("v1.10.0", "1.0.0").as_deref(), Some("1.10.0"));
+    for (tag, current) in [("1.10.0", "1.10.0"), ("1.10.0", "1.11.0"), ("1.10.0", "2.0.0")] {
+        assert_eq!(found(tag, current), None, "{tag} over {current}");
+    }
+    for odd in ["", "1.10", "1.10.0.1", "1.10.0-beta", "latest", "../1.10.0", "1.-1.0"] {
+        assert_eq!(found(odd, "1.0.0"), None, "{odd}");
+    }
+    assert!(newer(&serde_json::json!({ "message": "Not Found" }), "1.0.0").is_none());
+
+    let release = newer(&github_says("1.10.0", "1.10.0"), "1.0.0").unwrap();
+    assert_eq!(release.page(), "https://github.com/Alban1911/Magnolia/releases/tag/1.10.0");
+    // The page is told nothing it could use to download something else.
+    assert_eq!(serde_json::to_value(&release).unwrap(), serde_json::json!({"version": "1.10.0", "can_install": false}));
+}
+
+/// A signature counts as long as the file is what was signed.
+#[test]
+fn signatures_are_checked() {
+    let own = std::env::current_exe().unwrap();
+    assert_eq!(signer(&own, false), None, "nobody signs the tests");
+    assert_eq!(signer(Path::new("C:/no/such.exe"), false), None);
+
+    let edge = Path::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe");
+    if !edge.is_file() {
+        return;
+    }
+    assert_eq!(signer(edge, false).as_deref(), Some("Microsoft Corporation"));
+    let dir = std::env::temp_dir().join(format!("magnolia_signed_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("copy.exe");
+    let mut bytes = fs::read(edge).unwrap();
+    fs::write(&copy, &bytes).unwrap();
+    assert_eq!(signer(&copy, false).as_deref(), Some("Microsoft Corporation"));
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&copy, &bytes).unwrap();
+    assert_eq!(signer(&copy, false), None, "one bit was changed");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The setup of 1.0.0, from GitHub: accepted from its publisher only, and closed to changes from then on.
+#[test]
+#[ignore = "uses the network"]
+fn a_setup_is_downloaded_and_checked() {
+    let dir = std::env::temp_dir().join(format!("magnolia_setup_{}", std::process::id()));
+    let url = "https://github.com/Alban1911/Magnolia/releases/download/1.0.0/Magnolia_Setup_1.0.0.exe";
+    let refused = download(url, &dir, "Somebody Else").err().unwrap().to_string();
+    assert!(refused.contains("signed by") && refused.contains("not by Somebody Else"), "{refused}");
+    let path = dir.join("Magnolia_Setup.exe");
+    let publisher = signer(&path, true).unwrap();
+    let setup = download(url, &dir, &publisher).unwrap();
+    assert!(fs::write(&path, b"something else").is_err());
+    drop(setup);
+    let mut bytes = fs::read(&path).unwrap();
+    let last = bytes.len() / 2;
+    bytes[last] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert!(open_signed(path, &publisher).err().unwrap().to_string().contains("missing or not valid"));
     let _ = fs::remove_dir_all(&dir);
 }

@@ -5,8 +5,9 @@ use super::library::LibraryMod;
 use super::messages::cannot_install;
 use super::settings::UiSettings;
 use super::state::SharedApp;
-use crate::apply::state::{is_league_running, mod_content_id, pristine_index};
+use crate::apply::state::{is_league_running, pristine_index};
 use crate::game::index::GameIndex;
+use crate::log;
 use crate::planning::stack_solver::env::StackEnv;
 use crate::planning::stack_solver::pool::{is_size_refusal, SizeRefusal};
 use crate::planning::stack_solver::reduce::lowest_step;
@@ -21,7 +22,7 @@ use std::thread;
 
 /// Version of what `conditions_cache.json` holds, part of every key in it. Raise it when planning records
 /// something else about a mod without a new version of the package: every mod is then looked at again.
-const CONDITIONS_CACHE_VERSION: u32 = 16;
+const CONDITIONS_CACHE_VERSION: u32 = 21;
 
 /// What looking at a mod told, remembered between starts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,41 +85,38 @@ impl SharedApp {
         )
     }
 
-    /// Key of the conditions of `m` at a quality-reduction step and without some of its files. The
-    /// archive's current identity (size + mtime) is part of it, so a file replaced at the same path is
-    /// planned again.
-    fn conditions_key(&self, m: &LibraryMod, reduction: u8, without: &[u64], locale: &str, env_key: &str) -> String {
-        let without: String = without.iter().map(|h| format!(" without {h:016x}")).collect();
+    /// Key of the conditions of `d`. The current identity of its files (size + mtime) is part of it, so a
+    /// file replaced at the same path is planned again.
+    fn conditions_key(&self, d: &ModDescriptor, locale: &str, env_key: &str) -> String {
+        let without: String = d.without.iter().map(|h| format!(" without {h:016x}")).collect();
+        let under: String = d.under.iter().map(|p| under_mark(&p.to_string_lossy())).collect();
         format!(
-            "{}|{}|{}|{}|reduction {reduction}{without}|{env_key}",
-            m.mod_path,
-            mod_content_id(Path::new(&m.mod_path)),
-            m.skin_id,
-            locale
+            "{}|{}|{}|{locale}|reduction {}{without}{under}|{env_key}",
+            d.mod_path.display(),
+            d.content_id(),
+            d.skin_id,
+            d.reduction
         )
     }
 
-    /// The conditions of `m` at a quality-reduction step and without the files `without`, planned on the
-    /// install without any mod (`env`) or remembered from an earlier time. So is a refusal, unless it may
-    /// be gone the next time (a file that could not be read).
+    /// The conditions of `d`, planned on the install without any mod (`env`) or remembered from an earlier
+    /// time. So is a refusal, unless it may be gone the next time (a file that could not be read).
     pub(super) fn get_or_extract_conditions(
         &self,
-        m: &LibraryMod,
-        reduction: u8,
-        without: &[u64],
+        d: &ModDescriptor,
         locale: &str,
         env: &StackEnv,
     ) -> Result<ModConditions> {
         let env_key = self.conditions_env_key(env.index);
-        let key = self.conditions_key(m, reduction, without, locale, &env_key);
+        let key = self.conditions_key(d, locale, &env_key);
         match self.conditions_cache.lock().unwrap().get(&key).cloned() {
             // The mod may have been renamed since.
-            Some(Checked::Fits(c)) => return Ok(ModConditions { mod_name: m.name.clone(), ..*c }),
+            Some(Checked::Fits(c)) => return Ok(ModConditions { mod_name: d.name.clone(), ..*c }),
             Some(Checked::Refused { size: true, why }) => bail!(SizeRefusal(why)),
             Some(Checked::Refused { size: false, why }) => bail!(why),
             None => {}
         }
-        let result = conditions_in(&descriptor(m, reduction, without), env);
+        let result = conditions_in(d, env);
         let checked = match &result {
             Ok(c) => Checked::Fits(Box::new(c.clone())),
             Err(e) if e.chain().any(|c| c.is::<std::io::Error>()) => return result,
@@ -135,10 +133,11 @@ impl SharedApp {
     /// Look at `m` again the next time, if it could not be installed.
     pub(super) fn forget_refusal(&self, m: &LibraryMod) {
         let of_mod = format!("{}|", m.mod_path);
+        let under = under_mark(&m.mod_path);
         self.conditions_cache
             .lock()
             .unwrap()
-            .retain(|k, c| !(matches!(c, Checked::Refused { .. }) && k.starts_with(&of_mod)));
+            .retain(|k, c| !(matches!(c, Checked::Refused { .. }) && (k.starts_with(&of_mod) || k.contains(&under))));
         self.refused.lock().unwrap().remove(&m.id);
     }
 
@@ -150,15 +149,19 @@ impl SharedApp {
     }
 }
 
-/// `m` as the solver names it.
-pub(super) fn descriptor(m: &LibraryMod, reduction: u8, without: &[u64]) -> ModDescriptor {
+/// How a key names a mod another one is installed on top of.
+fn under_mark(mod_path: &str) -> String {
+    format!(" under <{mod_path}>")
+}
+
+/// `m` alone, as the solver names it.
+fn descriptor(m: &LibraryMod) -> ModDescriptor {
     ModDescriptor {
         id: m.id.clone(),
         name: m.name.clone(),
         mod_path: PathBuf::from(&m.mod_path),
         skin_id: m.skin_id,
-        reduction,
-        without: without.to_vec(),
+        ..ModDescriptor::default()
     }
 }
 
@@ -180,25 +183,33 @@ pub(super) fn check_alone(
     env: &StackEnv,
     loud: bool,
 ) -> Result<ModConditions> {
-    let result = lowest_step(&descriptor(m, 0, &[]), max_reduction(settings), |d| {
+    let result = lowest_step(&descriptor(m), max_reduction(settings), |d| {
         if loud {
-            checking(app, m, d.reduction);
+            checking(app, d);
         }
-        app.get_or_extract_conditions(m, d.reduction, &[], &settings.locale, env)
+        app.get_or_extract_conditions(d, &settings.locale, env)
     });
     let mut refused = app.refused.lock().unwrap();
     match &result {
         Ok(_) => refused.remove(&m.id),
-        Err(e) => refused.insert(m.id.clone(), cannot_install(&m.name, e, settings.allow_reduced_textures)),
+        Err(e) => {
+            let why = cannot_install(&m.name, e, settings.allow_reduced_textures);
+            // A job says it itself.
+            if !loud && refused.get(&m.id) != Some(&why) {
+                log::warn(&why);
+            }
+            refused.insert(m.id.clone(), why)
+        }
     };
     result
 }
 
-/// Name `m` as what the current job looks at.
-pub(super) fn checking(app: &SharedApp, m: &LibraryMod, reduction: u8) {
-    app.job.lock().unwrap().step = match reduction {
-        0 => format!("Checking {}…", m.name),
-        n => format!("Checking {} with smaller textures (step {n})…", m.name),
+/// Name `d` as what the current job looks at.
+pub(super) fn checking(app: &SharedApp, d: &ModDescriptor) {
+    let with = if d.under.is_empty() { "" } else { " with the mods it shares files with" };
+    app.job.lock().unwrap().step = match d.reduction {
+        0 => format!("Checking {}{with}…", d.name),
+        n => format!("Checking {}{with}, with smaller textures (step {n})…", d.name),
     };
 }
 
@@ -258,7 +269,7 @@ pub(super) fn check_mods(app: &SharedApp) {
                 check_alone(app, &m, &settings, &env, false).map(|_| ())
             }));
             if checked.is_err() {
-                eprintln!("[UI  ] checking '{}' crashed", m.name);
+                log::error(format!("checking {} crashed", m.name));
             }
             done.insert(m.id);
         }

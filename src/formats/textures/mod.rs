@@ -31,6 +31,7 @@ use anyhow::{anyhow, bail, Result};
 
 mod dds;
 mod decode;
+mod detail;
 mod encode;
 mod opaque;
 mod preview;
@@ -39,6 +40,7 @@ mod resize;
 mod shrink;
 
 pub use dds::tex_to_dds;
+pub use detail::detail_lost_by_halving;
 pub use opaque::opaque_dxt5_to_dxt1;
 pub use preview::tex_or_dds_to_png;
 pub use reduce::{compress_texture, is_uncompressed, reduce_texture, reduced_size, texture_size};

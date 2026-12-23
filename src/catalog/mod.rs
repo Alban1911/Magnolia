@@ -6,6 +6,7 @@
 //! installed game (preferred when present, see [`Catalog::load`]).
 
 use crate::game::livecheck::{Finding, GameMode};
+use crate::log;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -200,7 +201,7 @@ impl Catalog {
         let read = || Ok::<Catalog, anyhow::Error>(serde_json::from_slice(&std::fs::read(&saved)?)?);
         match read() {
             Ok(cat) if !cat.wads.is_empty() => return Ok(cat),
-            Err(e) if saved.is_file() => eprintln!("[CAT ] ignoring the unreadable {}: {e:#}", saved.display()),
+            Err(e) if saved.is_file() => log::warn(format!("the container list {} is ignored: {e:#}", saved.display())),
             _ => {}
         }
         Self::embedded()

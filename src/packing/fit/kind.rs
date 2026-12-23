@@ -1,7 +1,7 @@
 //! Payload kinds and where each format keeps its own size.
 
 use crate::formats::propbin::DUMMY_OVERHEAD;
-use crate::formats::u32_at;
+use crate::formats::{u16_at, u32_at};
 use crate::packing::slotprep::MAPGEO_MIN_GAP;
 
 /// What kind of payload this is, as far as slot preparation is concerned.
@@ -80,7 +80,9 @@ fn number_at(data: &[u8], at: usize) -> Option<u64> {
 ///   stock files. Modding tools also export v4 and v5 files whose field counts the whole file:
 ///   accepted too, and given the stock relation (`usz - 12`) once padded (stored at their own size
 ///   they are left as they are);
-/// - an SKL v0 followed by zeros only its field does not count (padded by a tool).
+/// - an SKL v0 followed by zeros only its field does not count (padded by a tool);
+/// - an SKL v0 that is complete whatever its field says ([`is_whole_skl`]): some tools leave the bone
+///   names out of the count. Padded, it gets the stock relation.
 ///
 /// Anything else (legacy `r3d2sklt`, a field holding another relation, e.g. a size 3 or 7 bytes
 /// short) gets `None`: the payload is only ever stored at its exact size, never padded. An
@@ -103,7 +105,29 @@ pub fn size_field_rule(data: &[u8]) -> Option<(usize, u64)> {
     let padded_skl = uncounted == 0 && field >= 64 && field < len && data[field as usize..].iter().all(|&b| b == 0);
     // Tool-exported v4 or v5: the field counts the whole file. Padded, it gets the stock relation.
     let whole_anm = data.starts_with(b"r3d2anmd") && field == len;
-    (padded_skl || whole_anm || field + uncounted == len).then_some((off, uncounted))
+    let whole_skl = || uncounted == 0 && is_whole_skl(data);
+    (padded_skl || whole_anm || field + uncounted == len || whole_skl()).then_some((off, uncounted))
+}
+
+/// Whether an SKL v0 holds all that its header names, and nothing after it: 100 bytes per bone (the count
+/// at 14, the offset at 20), its lists of bones (8 bytes each, at 24) and of the bones the mesh uses (2 bytes
+/// each, count at 16, at 28), and the bone names, the last of which ends the file (or the zeros that round
+/// its length up to a multiple of 4). A bone's name is as far from the last field of the bone (at 96) as this
+/// field says.
+fn is_whole_skl(data: &[u8]) -> bool {
+    let at = |o: u64| number_at(data, usize::try_from(o).ok()?);
+    let len = data.len() as u64;
+    let bones = data.get(14..16).map_or(0, |b| u16_at(b, 0) as u64);
+    let (Some(first), Some(list), Some(used), Some(used_at)) = (at(20), at(24), at(16), at(28)) else { return false };
+    let name_end = |bone: u64| {
+        let field = first + bone * 100 + 96;
+        let name = field + at(field)?;
+        let bytes = data.get(usize::try_from(name).ok()?..)?;
+        Some(name + bytes.iter().position(|&b| b == 0)? as u64 + 1)
+    };
+    let last = (0..bones).map(name_end).try_fold(0, |last, end| Some(end?.max(last)));
+    let ends = |last: u64| len - last < 4 && data[last as usize..].iter().all(|&b| b == 0);
+    bones > 0 && list + bones * 8 <= len && used_at + used * 2 <= len && last.is_some_and(ends)
 }
 
 /// Whether `data` is an `r3d2anmd` v3 as long as its header says: 28 bytes, then per track a name (32),

@@ -123,7 +123,8 @@ fn claim_is_the_reference_closure_of_the_patched_targets() {
         ],
     };
     let sub = bin_with(vec![BinObject { path_hash: 5, class_hash: 6, fields: vec![str_field(7, "assets/ux/b.tex")] }]);
-    let units = vec![BinUnit { label: "t".into(), hash: 9, owners: Vec::new(), bytes: bin_with(vec![target]) }];
+    let units =
+        vec![BinUnit { label: "t".into(), hash: 9, owners: Vec::new(), bytes: bin_with(vec![target]), stock: false }];
     let m = loaded(vec![
         ("ui.wad.client", "assets/ux/a.tex", b"TEX\0a".to_vec()),
         ("ui.wad.client", "data/ui/sub.bin", sub.clone()),
@@ -153,12 +154,16 @@ fn claim_is_the_reference_closure_of_the_patched_targets() {
     assert!(c.refs.implicit.contains(&path_hash("assets/ux/2x_a.tex")));
     assert!(c.refs.direct.contains(&path_hash("assets/ux/a.tex")));
     assert!(c.refs.file.contains(&sub_h));
+    // The mod's own version of a target is in the edited target already.
+    let own = vec![BinUnit { hash: sub_h, ..units.into_iter().next().unwrap() }];
+    let c = claim(&m, &own).unwrap();
+    assert!(c.hashes.contains(&sub_h) && c.hashes.len() == 3 && c.files.iter().all(|e| e.path_hash != sub_h));
     // Same path, different bytes in two mod WADs: ambiguous.
     let bad = loaded(vec![
         ("ui.wad.client", "assets/ux/a.tex", b"TEX\0a".to_vec()),
         ("ui.fr_fr.wad.client", "assets/ux/a.tex", b"TEX\0X".to_vec()),
     ]);
-    assert!(claim(&bad, &units).is_err());
+    assert!(claim(&bad, &own).is_err());
 }
 
 /// A relocated file is followed by the same BINs as in a file-override part: a UI texture is rewritten
@@ -300,7 +305,7 @@ fn font_settings_change_in_the_startup_wad_too() {
     let bin = |label: &str, names: &str, wads: &[&str]| {
         let hash = path_hash(label);
         let owners = wads.iter().map(|w| owner(w, hash)).collect();
-        BinUnit { label: label.into(), hash, owners, bytes: bin_with_refs(&[names], true) }
+        BinUnit { label: label.into(), hash, owners, bytes: bin_with_refs(&[names], true), stock: false }
     };
     let file = |label: &str, data: Vec<u8>| FileUnit {
         label: label.into(),

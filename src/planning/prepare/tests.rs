@@ -1,11 +1,12 @@
+use super::reduce::STEPS;
 use super::*;
 use crate::formats::propbin::{
     encode_object, fnv1a_32, BinField, BinObject, BinStruct, BinValue, PropBin, KIND_EMBED, KIND_FILE, KIND_LIST,
     KIND_U32, KIND_VEC2, KIND_VEC4,
 };
-use crate::formats::textures::tex_to_dds;
+use crate::formats::textures::{tex_to_dds, texture_size};
 use crate::formats::wad::path_hash;
-use crate::planning::overrides::test_support::{fake_install, noise, tmp_root};
+use crate::planning::overrides::test_support::{bin_with_refs, fake_install, noise, tmp_root};
 use crate::planning::test_support::{self, loaded_mod};
 
 /// DXT5 TEX without mips; every pixel opaque, or one translucent pixel in the last block.
@@ -49,6 +50,35 @@ fn entry(wad: &str, path: &str, data: &[u8]) -> ModEntry {
 
 const AHRI: &str = "DATA/FINAL/Champions/Ahri.wad.client";
 const AHRI_FR: &str = "DATA/FINAL/Champions/Ahri.fr_FR.wad.client";
+
+/// An empty `.wpk` (a mod that mutes a voice) becomes a package without sounds, however its kind is known;
+/// other empty files stay empty.
+#[test]
+fn an_empty_sound_package_becomes_one_without_sounds() {
+    let root = tmp_root("prepare_empty");
+    let clip = noise(b"RIFF", 3000, 9);
+    fake_install(
+        &root,
+        &[(AHRI, vec![("a/stock_audio.wpk", 0, wpk(&[&clip])), ("a/stock.tex", 3, dxt5(32, true, 1))])],
+    );
+    let index = GameIndex::build(&root).unwrap();
+    let unnamed = |path: &str, data: Vec<u8>| test_support::entry("ahri.wad.client", path, false, data);
+    let skin = bin_with_refs(&["a/new_audio.wpk", "a/new_events.bnk"], true);
+    let mut m = loaded_mod(vec![
+        entry("ahri.wad.client", "a/named_audio.wpk", b""), // by the archive
+        unnamed("a/new_audio.wpk", Vec::new()),             // by the skin BIN
+        unnamed("a/stock_audio.wpk", Vec::new()),           // by the file it overrides
+        unnamed("a/new_events.bnk", Vec::new()),
+        unnamed("a/stock.tex", Vec::new()),
+        unnamed("a/unknown", Vec::new()),
+        unnamed("data/characters/ahri/skins/skin0.bin", skin),
+    ]);
+    prepare_mod(&mut m, &index, 0);
+    let filled: Vec<bool> = m.entries.iter().take(6).map(|e| e.data == empty::NO_SOUNDS).collect();
+    assert_eq!(filled, [true, true, true, false, false, false]);
+    assert!(m.entries[3..6].iter().all(|e| e.data.is_empty()));
+    std::fs::remove_dir_all(&root).ok();
+}
 
 #[test]
 fn lossless_step_shrinks_only_what_cannot_stay_in_its_stock_slot() {
@@ -204,11 +234,11 @@ fn lossy_steps_reduce_only_what_moves_largest_first() {
     assert!(seen[..4].iter().all(Vec::is_empty));
     assert_eq!(seen[4], two);
     assert_eq!(seen[5], two);
-    // 2048 to 1024 leaves 1.05 MB: the last step halves twice, and reaches the next file.
+    // 2048 to 1024 leaves 1.05 MB: this step halves twice, and reaches the next file.
     assert_eq!(seen[6].len(), 3);
     assert!(seen[6][0].contains("a quarter of its size to fit: a/sheet.dds (2048x2048 -> 512x512)"), "{}", seen[6][0]);
     assert_eq!(seen[6][2], note("medium.tex", 1024, 512));
-    assert_eq!(seen[7], seen[6], "a step above the last one is the last one");
+    assert!(seen[7..].iter().all(|s| *s == seen[6]), "nothing is large enough for more, and there is no step 13");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -267,7 +297,44 @@ fn uncompressed_textures_are_compressed_before_anything_is_halved() {
         "{notes:?}"
     );
     assert!(notes.contains(&full("pixels", "4.2")) && notes.len() == 3, "{notes:?}");
-    assert_eq!(run(MAX_REDUCTION).1, [(10, 1024), (12, 512), (12, 2048)]);
+    assert_eq!(run(STEPS.len() as u8).1, [(10, 1024), (12, 512), (12, 2048)]);
+    assert_eq!(run(MAX_REDUCTION).1, [(10, 512), (12, 512), (12, 2048)]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The last steps halve a growing part of the textures of 1024x1024, first those that lose the least detail.
+/// Copies of one file count once.
+#[test]
+fn the_last_steps_halve_what_loses_the_least() {
+    let root = tmp_root("prepare_share");
+    // DXT1 of which `busy` blocks of 256 have pixels of two colours.
+    let picture = |busy: usize| {
+        let mut t = b"TEX\0\0\x04\0\x04\x01\x0a\0\0".to_vec();
+        t.extend((0..256 * 256).flat_map(|b| {
+            let bits = if b % 256 < busy { [0x11, 0x44, 0x11, 0x44] } else { [0; 4] };
+            [[0xff, 0xff, 0, 0], bits].concat()
+        }));
+        t
+    };
+    // In an order that says nothing about them; the last one is a copy of the flattest.
+    let busy: Vec<usize> = (0..20).map(|i| 1 + i * 7 % 20).chain([1]).collect();
+    fake_install(&root, &[(AHRI, vec![("a/0.tex", 3, noise(b"TEX\0", 200, 1))]), (AHRI_FR, vec![])]);
+    let index = GameIndex::build(&root).unwrap();
+    let files = busy.iter().enumerate().map(|(i, &n)| {
+        entry(if i < 20 { "ahri.wad.client" } else { "ahri.fr_fr.wad.client" }, &format!("a/{i}.tex"), &picture(n))
+    });
+    let raw = loaded_mod(files.collect());
+    // The busiest texture halved at each step (all that are less busy are, too).
+    for (step, busiest) in [(6, 0), (7, 1), (8, 2), (9, 3), (10, 5), (11, 10), (12, 20)] {
+        let mut m = raw.clone();
+        let notes = prepare_mod(&mut m, &index, step);
+        for (e, &n) in m.entries.iter().zip(&busy) {
+            let edge = if n <= busiest { 512 } else { 1024 };
+            assert_eq!(texture_size(&e.data), Some((edge, edge)), "step {step}, {n} blocks");
+        }
+        assert_eq!(notes.len(), busy.iter().filter(|n| **n <= busiest).count(), "step {step}");
+        assert!(m.entries[0].data == m.entries[20].data);
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

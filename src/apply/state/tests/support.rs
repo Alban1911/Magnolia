@@ -333,7 +333,7 @@ impl Stage {
         path
     }
 
-    fn desc(&self, m: &str) -> ModDescriptor {
+    pub(super) fn desc(&self, m: &str) -> ModDescriptor {
         ModDescriptor {
             id: m.into(),
             name: m.into(),
@@ -341,6 +341,7 @@ impl Stage {
             skin_id: 0,
             reduction: 0,
             without: Vec::new(),
+            under: Vec::new(),
         }
     }
 

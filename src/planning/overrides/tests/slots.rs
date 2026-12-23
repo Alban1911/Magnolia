@@ -156,6 +156,101 @@ fn near_misses_are_measured_again_tighter() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A plan of two files of 9000 B that move and of the BIN that names both, which stays in its slot; and a
+/// container with four slots for them.
+fn with_long_names<R>(name: &str, then: impl FnOnce(&OverridePlan, &ContainerWad, [usize; 3]) -> R) -> R {
+    let root = tmp_root(name);
+    // Longer than any synthesized path.
+    let names = [1u32, 2].map(|i| {
+        let long: String = noise(b"", 120, i).iter().map(|b| (b'a' + b % 26) as char).collect();
+        format!("assets/characters/zed/{long}.skn")
+    });
+    let skn = |len, seed| noise(&[0x33, 0x22, 0x11, 0x00], len, seed);
+    let bin = bin_with_refs(&[&names[0], &names[1]], true);
+    let files = vec![(names[0].as_str(), 3, skn(3000, 1)), (names[1].as_str(), 3, skn(3000, 2)), (SKIN_BIN, 3, bin)];
+    fake_install(&root, &[("DATA/FINAL/Champions/Zed.wad.client", files)]);
+    let gi = GameIndex::build(&root).unwrap();
+    let env = env_of(&gi);
+    let big = [skn(9000, 5), skn(9000, 6)];
+    let ins = [input("zed.wad.client", &names[0], &big[0]), input("zed.wad.client", &names[1], &big[1])];
+    let p = plan(&ins, &env).unwrap();
+    let at = |path: &str| p.files.iter().position(|f| f.path_hash == wad::path_hash(path)).unwrap();
+    let files = [at(&names[0]), at(&names[1]), at(SKIN_BIN)];
+    let slots = (0..4u64).map(|i| cslot(&format!("assets/c/{i}.skn"), 3, 12_000 + 1000 * i, 11_000)).collect();
+    let out = then(&p, &container(slots), files);
+    std::fs::remove_dir_all(&root).ok();
+    out
+}
+
+/// Files go to the slots reserved for them and the others to those that are reserved for none; a BIN whose
+/// level is known is made once, and what is written is what was made.
+#[test]
+fn files_go_where_it_was_decided_before() {
+    with_long_names("given", |p, cw, [a, b, bin]| {
+        let hash = |i: usize| cw.slots[i].hash().unwrap();
+        let put = |given: Option<&Given>, paths| {
+            let opts = AssignOptions { tight: true, paths, given };
+            assign_with_shaders(p, cw, &|_, _| true, opts, &BTreeMap::new()).unwrap().unwrap()
+        };
+        let slot_of = |asg: &SlotAssignment, i| asg.slots.iter().find(|s| s.files.contains(&i)).unwrap().slot_hash;
+        // Without it, the smallest slots.
+        let free = put(None, RefPaths::StandIn);
+        let mut used = [slot_of(&free, a), slot_of(&free, b)];
+        used.sort_unstable();
+        let mut smallest = [hash(0), hash(1)];
+        smallest.sort_unstable();
+        assert_eq!(used, smallest);
+        let BinPlacement::InPlace { level, stored: None } = free.bins[&bin] else { panic!("{:?}", free.bins) };
+
+        let stored = Stored::default();
+        let levels = Some(HashMap::from([(bin, level)]));
+        let given = Given { slots: HashMap::from([(a, hash(3)), (b, hash(0))]), levels, stored: &stored };
+        let asg = put(Some(&given), RefPaths::Real);
+        assert_eq!((slot_of(&asg, a), slot_of(&asg, b)), (hash(3), hash(0)));
+        let BinPlacement::InPlace { stored: Some(made), .. } = &asg.bins[&bin] else { panic!("{:?}", asg.bins) };
+        let written = finalize_stock(p, Some(&asg)).unwrap();
+        assert_eq!((written.len(), &written[0].bytes), (1, &**made));
+        assert_eq!(made.len(), written[0].entry.csz as usize);
+        assert_eq!(xxhash_rust::xxh3::xxh3_64(made), written[0].entry.checksum);
+        let dec = zstd::bulk::decompress(made, written[0].entry.usz as usize + 64).unwrap();
+        for s in &asg.slots {
+            assert!(String::from_utf8_lossy(&dec).contains(&s.ref_path));
+        }
+        let again = put(Some(&given), RefPaths::Real);
+        let BinPlacement::InPlace { stored: Some(same), .. } = &again.bins[&bin] else { panic!("{:?}", again.bins) };
+        assert!(std::sync::Arc::ptr_eq(made, same), "made twice");
+
+        // Only one has a slot of its own: the other one stays out of it.
+        let given = Given { slots: HashMap::from([(a, hash(0))]), levels: None, stored: &stored };
+        let asg = put(Some(&given), RefPaths::Real);
+        assert_eq!((slot_of(&asg, a), slot_of(&asg, b)), (hash(0), hash(1)));
+        // A BIN that had no level was hosted; one with a slot of its own goes there.
+        for (slots, at) in [(HashMap::new(), None), (HashMap::from([(bin, hash(2))]), Some(hash(2)))] {
+            let given = Given { slots, levels: Some(HashMap::new()), stored: &stored };
+            let asg = put(Some(&given), RefPaths::Real);
+            assert!(matches!(asg.bins[&bin], BinPlacement::Hosted { .. }), "{:?}", asg.bins);
+            assert!(at.is_none_or(|h| slot_of(&asg, bin) == h));
+        }
+    });
+}
+
+/// With stand-in paths a BIN is the same bytes whatever slots its files get: it is measured once for all the
+/// quality steps of a mod.
+#[test]
+fn stand_in_paths_do_not_depend_on_the_slots() {
+    with_long_names("stand_in", |p, cw, [a, _, bin]| {
+        let with_slots = |from: usize| {
+            let opts = AssignOptions { tight: true, paths: RefPaths::StandIn, given: None };
+            assign_with_shaders(p, cw, &|i, _| i >= from, opts, &BTreeMap::new()).unwrap().unwrap()
+        };
+        let (one, other) = (with_slots(0), with_slots(2));
+        let slot = |asg: &SlotAssignment| asg.slots.iter().find(|s| s.files.contains(&a)).unwrap().slot_hash;
+        assert_ne!(slot(&one), slot(&other));
+        assert_eq!(one.bin_bytes[&bin], other.bin_bytes[&bin]);
+        assert_ne!(one.bin_bytes[&bin].0, p.files[bin].data.to_vec());
+    });
+}
+
 #[test]
 fn hosted_bin_may_use_a_raw_slot() {
     // Only raw (type 0) slots: the relocated SKN and the hosted skin BIN both go there.

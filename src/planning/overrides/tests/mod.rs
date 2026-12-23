@@ -91,7 +91,7 @@ fn assign(
     cw: &ContainerWad,
     tight: bool,
 ) -> anyhow::Result<std::result::Result<SlotAssignment, AssignFailure>> {
-    let opts = AssignOptions { tight, paths: RefPaths::Real };
+    let opts = AssignOptions { tight, paths: RefPaths::Real, given: None };
     assign_with_shaders(plan, cw, &|_, _| true, opts, &BTreeMap::new())
 }
 

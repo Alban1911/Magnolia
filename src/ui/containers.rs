@@ -10,6 +10,7 @@ use crate::catalog::update::{self as catalog_update, RefreshOptions};
 use crate::catalog::Catalog;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::client_locale;
+use crate::log;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::path::Path;
@@ -83,18 +84,15 @@ pub(super) fn spawn_catalog_refresh(app: Arc<SharedApp>, deep: bool, why: &str) 
         }
         job.begin("Checking containers…");
     }
-    eprintln!("[UI  ] container refresh ({}): {why}", if deep { "deep" } else { "seeds" });
+    log::info(format!("checking containers{}: {why}", if deep { ", newer patches too" } else { "" }));
     run_job(app, move |app| {
         let prev_catalog = app.catalog();
         let prev_ids: HashSet<String> = prev_catalog.wads.iter().map(|w| w.id.clone()).collect();
         let res = run_catalog_refresh(app, deep);
         {
             let mut job = app.job.lock().unwrap();
-            job.running = false;
-            job.step.clear();
             match res {
                 Ok(report) => {
-                    eprintln!("[UI  ] {}", report.summary());
                     // The "catalog verified for another patch" notice is obsolete now.
                     let obsolete = prev_catalog.game_patch_warning(&report.game_fingerprint);
                     let mut pn = app.patch_notice.lock().unwrap();
@@ -129,6 +127,7 @@ pub(super) fn spawn_catalog_refresh(app: Arc<SharedApp>, deep: bool, why: &str) 
                         vec![Problem::new("The containers could not be checked. The previous list stays in use.", &e)];
                 }
             }
+            job.end();
         }
     });
     Ok(())

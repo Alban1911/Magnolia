@@ -2,7 +2,7 @@
 
 use super::library::LibraryMod;
 use super::state::SharedApp;
-use crate::apply::state::{read_active_mods, read_skipped_files, state_problem, AppliedModEntry};
+use crate::apply::state::{read_mods_in_game, read_skipped_files, state_problem, AppliedModEntry};
 use crate::files::norm_path;
 use crate::game::livecheck;
 use crate::planning::classify::CATEGORIES;
@@ -23,7 +23,7 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
     let mods = app.mods.lock().unwrap().clone();
     let settings = app.settings.lock().unwrap().clone();
     let job = app.job.lock().unwrap().clone();
-    let active = read_active_mods(&app.state_dir);
+    let active = read_mods_in_game(&app.state_dir);
     let is_applied = |m: &LibraryMod| active.iter().any(|a| active_entry_matches(a, m));
     // Files each applied mod was applied without (deliberately skipped, see `ApplyOutcome::skipped`).
     let skipped = read_skipped_files(&app.state_dir);
@@ -104,6 +104,8 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
             "game_dir": settings.game_dir,
             "locale": settings.locale,
             "allow_reduced_textures": settings.allow_reduced_textures,
+            "stop_on_close": settings.stop_on_close,
+            "look": settings.look,
             "modes": modes_json,
         },
         "mode_warnings": mode_warnings,
@@ -115,6 +117,7 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
         // A damaged record of the applied mods: shown instead of reading "nothing applied".
         "state_error": state_problem(&app.state_dir),
         "job": job,
+        "update": *app.update.lock().unwrap(),
         "catalog": {
             "note": note.text,
             "details": note.details,

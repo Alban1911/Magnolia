@@ -269,7 +269,13 @@ pub(super) fn summarize_mod_warnings(raw: &[String]) -> Notes {
             },
             Kind::Reduced(i) => {
                 let (how, n, names) = &reduced[i];
-                format!("{n} texture{} {how} to fit{}.", if *n == 1 { "" } else { "s" }, short_list(names, *n))
+                match n {
+                    1 => format!("1 texture {how} to fit{}.", short_list(names, 1)),
+                    _ => {
+                        let how = how.replace("of its size", "of their size");
+                        format!("{n} textures {how} to fit{}.", short_list(names, *n))
+                    }
+                }
             }
             Kind::Other(i) => others[i].clone(),
         };

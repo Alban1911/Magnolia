@@ -153,19 +153,21 @@ fn image_ext(name: &str) -> Option<&str> {
 #[derive(Default)]
 struct Entries {
     list: Vec<ModEntry>,
+    /// How many of `list` were loose files next to the packed WADs read after them.
+    loose: usize,
     /// Index into `list` and name of the member, by WAD and path hash.
     seen: HashMap<(String, u64), (usize, String)>,
 }
 
 impl Entries {
     /// Add `entry` (from member `name`) unless its `(wad, path hash)` is already loaded. Two members
-    /// naming the same entry (paths that differ only in case, a hex name and a plain one, a loose file
-    /// and an embedded WAD entry) are one file when their bytes are equal; when they differ, which
-    /// one the mod means is unknown and the mod is refused.
+    /// naming the same entry (paths that differ only in case, a hex name and a plain one) are one file
+    /// when their bytes are equal; when they differ, which one the mod means is unknown and the mod is
+    /// refused. A loose file replaces the one in the packed WAD: mods are repaired that way.
     fn push(&mut self, entry: ModEntry, name: String) -> Result<()> {
         let key = (entry.wad.clone(), entry.path_hash);
         if let Some((i, first)) = self.seen.get(&key) {
-            if self.list[*i].data == entry.data {
+            if *i < self.loose || self.list[*i].data == entry.data {
                 return Ok(());
             }
             bail!(

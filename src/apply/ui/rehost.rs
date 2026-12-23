@@ -62,7 +62,7 @@ pub(super) fn rehost_stock_bins(
                     "{label}: references override {h:016x} implicitly (resolution variant / bank sibling); it cannot be redirected"
                 ));
             }
-            bins.push(BinUnit { label, hash: f.bin_path_hash, owners, bytes });
+            bins.push(BinUnit { label, hash: f.bin_path_hash, owners, bytes, stock: true });
         }
     }
 

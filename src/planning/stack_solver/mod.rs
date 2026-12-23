@@ -8,7 +8,8 @@
 //!
 //! 1. **Exact conflict locks**: two mods conflict only if they write the same stock entry
 //!    `(wad, path_hash)` (in place or as a stub), including `game_data.yaml` targets and the stock skin
-//!    BIN slot a skin part redirects ([`StockLock`]).
+//!    BIN slot a skin part redirects ([`StockLock`]). Two that only change different things about it are
+//!    installed as one mod instead ([`join`], [`ModDescriptor::under`]).
 //! 2. **One pool of slots** ([`pool`]): the containers for the mounts are chosen once for the whole
 //!    stack, and every file of every part gets its own slot in one of them, or in one of the spare
 //!    slots of the install (`planning::spare_slots`), which take no mount. No mount belongs to a mod.
@@ -19,7 +20,7 @@
 //! 4. **Determinism**: everything is sorted by content and `mod_id`, never by input order, so enabling
 //!    mods in any order yields the same plan.
 
-use crate::apply::state::{ApplyDirectives, ModDirectives, PartDirectives, PartRequirements};
+use crate::apply::state::{mod_content_id, ApplyDirectives, ModDirectives, PartDirectives, PartRequirements};
 use crate::planning::classify::PartKind;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,7 @@ use std::path::PathBuf;
 
 pub(crate) mod clash;
 pub mod env;
+mod join;
 pub mod lab;
 pub(crate) mod open;
 pub(crate) mod pool;
@@ -54,6 +56,20 @@ pub struct ModDescriptor {
     /// Files of the mod (path hashes, sorted) it goes without: another mod of the stack brings its own
     /// ([`StockLock::loose`]).
     pub without: Vec<u64>,
+    /// The files of the mods it is installed on top of, as one mod with it ([`join`]): the newest first.
+    pub under: Vec<PathBuf>,
+}
+
+impl ModDescriptor {
+    /// The files of the mod and of those under it.
+    pub(crate) fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.mod_path).chain(&self.under)
+    }
+
+    /// `mod_content_id` of each of them.
+    pub(crate) fn content_id(&self) -> String {
+        self.files().map(|p| mod_content_id(p)).collect::<Vec<_>>().join("+")
+    }
 }
 
 /// One part of a mod and what applying it needs.
@@ -75,6 +91,28 @@ pub struct StockLock {
     /// another mod's or the game's. `None` for everything else (BINs, models, sounds).
     #[serde(default)]
     pub loose: Option<LooseFile>,
+    #[serde(default)]
+    pub change: Change,
+}
+
+/// What a mod does to a stock entry it writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Change {
+    /// Its own file takes the place.
+    #[default]
+    Replaced,
+    /// Its `game_data.yaml` edits the BIN that is there.
+    Edited,
+    /// The BIN that is there names the files the mod had to move by their new names.
+    Followed,
+}
+
+impl Change {
+    /// Whether a newer mod that does `newer` to the entry leaves room for this: nothing of an older mod is
+    /// left in a file that is replaced, but its files.
+    pub(crate) fn goes_under(self, newer: Change) -> bool {
+        self == Change::Followed || newer != Change::Replaced
+    }
 }
 
 /// A file a mod works without ([`ModDescriptor::without`]).
@@ -97,6 +135,9 @@ pub struct ModConditions {
     /// See [`ModDescriptor::without`].
     #[serde(default)]
     pub without: Vec<u64>,
+    /// See [`ModDescriptor::under`].
+    #[serde(default)]
+    pub under: Vec<PathBuf>,
     /// The files of the mod, those it goes without included: how many, and their size.
     #[serde(default)]
     pub files: (usize, u64),
@@ -110,6 +151,21 @@ pub struct ModConditions {
     pub spare_used: Vec<u64>,
     /// Non-fatal notes from the parts (deduplicated).
     pub warnings: Vec<String>,
+}
+
+impl ModConditions {
+    /// What they are the conditions of.
+    pub fn descriptor(&self) -> ModDescriptor {
+        ModDescriptor {
+            id: self.mod_id.clone(),
+            name: self.mod_name.clone(),
+            mod_path: self.mod_path.clone(),
+            skin_id: self.skin_id,
+            reduction: self.reduction,
+            without: self.without.clone(),
+            under: self.under.clone(),
+        }
+    }
 }
 
 /// What the solver decided for one part.

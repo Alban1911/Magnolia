@@ -49,6 +49,8 @@ Name: "{autoprograms}\Magnolia"; Filename: "{app}\magnolia.exe"
 Name: "{autodesktop}\Magnolia"; Filename: "{app}\magnolia.exe"; Tasks: desktopicon
 
 [Run]
+; Magnolia updates itself (src/ui/update.rs): it starts again without a question.
+Filename: "{app}\magnolia.exe"; Flags: nowait; Check: IsUpdate
 Filename: "{app}\magnolia.exe"; Description: "{cm:LaunchProgram,Magnolia}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -68,11 +70,23 @@ begin
     and (Version <> '') and (Version <> '0.0.0.0');
 end;
 
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
 function InitializeSetup: Boolean;
 var
-  Code: Integer;
+  Code, Waited: Integer;
 begin
   Result := True;
+  { The Magnolia that started this setup is just closing. }
+  Waited := 0;
+  while IsUpdate and (Waited < 30000) and CheckForMutexes('Global\MagnoliaModManager') do
+  begin
+    Sleep(100);
+    Waited := Waited + 100;
+  end;
   if not HasWebView2 then
     if SuppressibleMsgBox('Magnolia needs the Microsoft Edge WebView2 Runtime, which is missing on this PC.'
       + #13#10#13#10 + 'Open its download page?', mbConfirmation, MB_YESNO, IDNO) = IDYES then
@@ -85,6 +99,6 @@ begin
   Result := not FileExists(ExpandConstant('{%LOCALAPPDATA|{localappdata}}\Magnolia\active_state.json'))
     and not FileExists(ExpandConstant('{app}\.state\active_state.json'));
   if not Result then
-    SuppressibleMsgBox('Your mods are still in the game. Open Magnolia and click "Patcher ON" to stop the patcher, '
+    SuppressibleMsgBox('Your mods are still in the game. Open Magnolia, click "Patcher ON" if it says so, close it, '
       + 'then uninstall.', mbError, MB_OK, IDOK);
 end;

@@ -2,6 +2,7 @@
 
 use super::{fetch_chunks, Manifest, NetStats};
 use crate::formats::wad::Toc;
+use crate::log;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -67,7 +68,7 @@ pub(super) fn usable_cached(dest: &Path, expected_size: u64, expected_head: Opti
     match verify_cached_file(dest, expected_size, expected_head) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("[RMAN] cached {} is not intact ({e:#}): downloading it again", dest.display());
+            log::warn(format!("{} is not intact ({e:#}): downloading it again", dest.display()));
             let _ = fs::remove_file(dest);
             false
         }
@@ -94,11 +95,8 @@ pub fn ensure_cached_wad(
         return Ok(dest);
     }
 
-    eprintln!(
-        "[RMAN] Downloading [{patch}] {wad_path} ({:.1} MB) -> {}",
-        expected_size as f64 / 1_048_576.0,
-        dest.display()
-    );
+    let mb = expected_size as f64 / 1_048_576.0;
+    log::info(format!("downloading {wad_path} of patch {patch} ({mb:.1} MB)"));
 
     let stats = NetStats::default();
     let manifest = Manifest::fetch(manifest_url, &stats)?;

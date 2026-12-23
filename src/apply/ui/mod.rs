@@ -89,6 +89,8 @@ struct BinUnit {
     owners: Vec<Owner>,
     /// Content before path redirects (edited target, mod override or stock BIN).
     bytes: Vec<u8>,
+    /// A stock BIN, only rewritten for the files that move.
+    stock: bool,
 }
 
 /// A file whose final location the part decides.

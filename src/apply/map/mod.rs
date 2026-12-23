@@ -24,12 +24,14 @@ use crate::packing::slotprep::prepare_for_slot;
 use anyhow::{Context, Result};
 use std::borrow::Cow;
 
+mod bake;
 mod claim;
 mod edit_context;
 mod part;
 mod plan;
 mod split;
 
+pub(crate) use bake::{bake, targets_name};
 pub(crate) use claim::map_claim;
 pub(crate) use part::MapPart;
 

@@ -26,6 +26,7 @@ use crate::formats::gamedata::GameDataModule;
 use crate::formats::mod_reader::LoadedMod;
 use crate::formats::propbin::is_prop_like;
 use crate::game::index::{names_no_paths, path_names, scan_bin, scan_fixed, GameIndex};
+use crate::log;
 use crate::planning::asset::extract_bin_references;
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -108,7 +109,7 @@ pub fn spare_wads<'i>(index: &'i GameIndex, locale: &str, stock: bool) -> Option
             }
             // Not known, and looked for again next time.
             Err(e) => {
-                eprintln!("[SPARE] no unused TFT slot is used: {e:#}");
+                log::warn(format!("unused TFT files are not used: {e:#}"));
                 None
             }
         }

@@ -40,6 +40,15 @@ impl Problem {
     }
 }
 
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.details.as_str() {
+            "" => f.write_str(&self.text),
+            details => write!(f, "{} [{details}]", self.text),
+        }
+    }
+}
+
 /// An error whose message is meant to be read as it is.
 #[derive(Debug)]
 pub(super) struct Plain(pub(super) String);
@@ -100,4 +109,17 @@ pub(super) fn replaced(older: &LibraryMod, newer: &LibraryMod, file: [&str; 2]) 
         },
     };
     format!("{} was turned off, because {} was turned on after it and {same}.", older.name, newer.name)
+}
+
+/// The same when they could be installed together, but for the room.
+pub(super) fn no_room_with(older: &LibraryMod, newer: &LibraryMod) -> String {
+    format!(
+        "{} was turned off: there isn't enough room for it together with {}, which was turned on after it.",
+        older.name, newer.name
+    )
+}
+
+/// The note on the card of a mod that is installed as one with `others`.
+pub(super) fn combined_with(others: &[&str]) -> String {
+    format!("Combined with {}: they change the same game files.", others.join(", "))
 }

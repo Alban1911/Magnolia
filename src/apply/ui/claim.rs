@@ -69,15 +69,15 @@ impl RefSets {
 /// The mod files a UI part places.
 pub(super) struct Claim<'a> {
     pub(super) hashes: BTreeSet<u64>,
-    /// One entry per hash, in hash order.
+    /// One entry per hash, in hash order, without the mod's own versions of the edited targets.
     pub(super) files: Vec<&'a ModEntry>,
     /// References of the edited targets and of the claimed mod BINs.
     pub(super) refs: RefSets,
 }
 
-/// The files of `loaded` the edited targets `targets` reference, directly or through claimed mod BINs. A
-/// hash shipped in several mod WADs must carry the same bytes everywhere (the game sees one file per
-/// path).
+/// The files of `loaded` that the edited targets `targets` were made from or reference, directly or through
+/// claimed mod BINs. A hash shipped in several mod WADs must carry the same bytes everywhere (the game sees one
+/// file per path).
 pub(super) fn claim<'a>(loaded: &'a LoadedMod, targets: &[BinUnit]) -> Result<Claim<'a>> {
     let mut by_hash: HashMap<u64, Vec<&ModEntry>> = HashMap::new();
     for e in &loaded.entries {
@@ -87,7 +87,8 @@ pub(super) fn claim<'a>(loaded: &'a LoadedMod, targets: &[BinUnit]) -> Result<Cl
     for b in targets {
         refs.extend(RefSets::of(&b.bytes));
     }
-    let mut hashes: BTreeSet<u64> = BTreeSet::new();
+    let edited: HashSet<u64> = targets.iter().map(|b| b.hash).collect();
+    let mut hashes: BTreeSet<u64> = edited.iter().copied().filter(|h| by_hash.contains_key(h)).collect();
     loop {
         let referenced = |h: &u64| refs.can_follow(*h) || refs.implicit.contains(h);
         let new: Vec<u64> = by_hash.keys().copied().filter(|h| !hashes.contains(h) && referenced(h)).collect();
@@ -113,7 +114,9 @@ pub(super) fn claim<'a>(loaded: &'a LoadedMod, targets: &[BinUnit]) -> Result<Cl
                 es.iter().map(|e| e.wad.as_str()).collect::<Vec<_>>().join(", ")
             ));
         }
-        files.push(es[0]);
+        if !edited.contains(h) {
+            files.push(es[0]);
+        }
     }
     if !conflicts.is_empty() {
         bail!("ambiguous mod files (same path, different content):\n{}", list_lines(&conflicts, 20));

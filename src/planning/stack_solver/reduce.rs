@@ -23,7 +23,8 @@ pub struct Refusal {
     pub error: Error,
 }
 
-/// Solve `mods` with as little quality reduction as possible, at most step `max` (0: none).
+/// Solve `mods` with as little quality reduction as possible, at most step `max` (0: none) and at least the
+/// steps the mods name, below which they are known not to fit.
 /// `conditions` plans one mod at the step its descriptor names, `fits` is the quick check of a stack
 /// by size, `solve` the real thing.
 pub fn solve_least_reduced<R>(
@@ -61,32 +62,58 @@ pub fn solve_least_reduced<R>(
     Err(stack(first.expect("every failed round records its error")))
 }
 
-/// The conditions of `m` at the lowest quality-reduction step (at most `max`) at which it can be
-/// installed alone. The error is the one at step 0.
+/// Steps tried one after the other before the search looks further.
+const FIRST_STEPS: u8 = 3;
+
+/// How many steps more or less of a mod that is reduced anyway are hard to see (`planning::prepare`).
+pub const HARDLY_SEEN: u8 = 2;
+
+/// The conditions of `m` at the lowest quality-reduction step at which it can be installed alone: at most
+/// `max`, and at least the one its descriptor names, below which it is known not to fit. The error is the one
+/// at that step.
 pub fn lowest_step(
     m: &ModDescriptor,
     max: u8,
     mut conditions: impl FnMut(&ModDescriptor) -> Result<ModConditions>,
 ) -> Result<ModConditions> {
-    let mut at = |step: u8| conditions(&ModDescriptor { reduction: step, ..m.clone() });
-    let mut first = match at(0) {
-        Ok(c) => return Ok(c),
-        Err(e) => e,
+    // `None`: too large.
+    let mut refusal: Option<Error> = None;
+    let mut at = |step: u8| match conditions(&ModDescriptor { reduction: step, ..m.clone() }) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if is_size_refusal(&e) => {
+            refusal.get_or_insert(e);
+            Ok(None)
+        }
+        Err(e) => Err(e),
     };
-    if !is_size_refusal(&first) {
-        return Err(first);
+    // Most mods fit at once, or with the first steps.
+    let mut low = m.reduction;
+    while low <= max.max(m.reduction) && low < m.reduction + FIRST_STEPS {
+        if let Some(c) = at(low)? {
+            return Ok(c);
+        }
+        low += 1;
     }
-    for step in 1..=max {
-        match at(step) {
-            Ok(c) => return Ok(c),
-            Err(e) if is_size_refusal(&e) => {}
-            Err(e) => return Err(e),
+    // More reduction never needs more room: when the last step is not enough, none is.
+    if low <= max {
+        if let Some(mut best) = at(max)? {
+            let mut high = max;
+            while low < high {
+                let step = (low + high) / 2;
+                match at(step)? {
+                    Some(c) => (best, high) = (c, step),
+                    None => low = step + 1,
+                }
+            }
+            return Ok(best);
         }
     }
-    if max > 0 {
-        first = first.context("it does not fit, not even with its textures reduced as far as allowed");
-    }
-    Err(first)
+    let refusal = refusal.expect("a step was refused");
+    Err(if max > 0 {
+        refusal.context("it does not fit, not even with its textures reduced as far as allowed")
+    } else {
+        refusal
+    })
 }
 
 struct Search<'m, C, F> {
@@ -109,10 +136,14 @@ impl<C: FnMut(&ModDescriptor) -> Result<ModConditions>, F: FnMut(&[ModConditions
         Ok(c)
     }
 
-    /// See [`lowest_step`].
+    /// The lowest step at which mod `i` fits alone (see [`lowest_step`]).
     fn alone(&mut self, i: usize) -> Result<u8> {
         let (mods, max) = (self.mods, self.max);
-        lowest_step(&mods[i], max, |d| self.at(i, d.reduction)).map(|c| c.reduction)
+        let fitting = |d: &ModDescriptor| {
+            let c = self.at(i, d.reduction)?;
+            (self.fits)(std::slice::from_ref(&c)).map(|()| c)
+        };
+        lowest_step(&mods[i], max, fitting).map(|c| c.reduction)
     }
 
     fn stack(&mut self, steps: &[u8]) -> Result<Vec<ModConditions>> {
@@ -131,39 +162,87 @@ impl<C: FnMut(&ModDescriptor) -> Result<ModConditions>, F: FnMut(&[ModConditions
         }
     }
 
-    /// The steps, each at least `base`, with which the stack fits: fewest mods above `base`, then
-    /// the smallest sum of steps, then the first mods.
+    /// The steps, each at least `base`, with which the stack fits: one of the mods that are reduced anyway up
+    /// to [`HARDLY_SEEN`] steps further, when that is enough; else fewest mods above `base`, then the smallest
+    /// sum of steps, then the first mods.
     fn least(&mut self, base: &[u8]) -> Result<Vec<u8>> {
         if self.check(base)? {
             return Ok(base.to_vec());
         }
-        let refusal = |s: &mut Self| -> Error {
-            match s.stack(base).and_then(|c| (s.fits)(&c)) {
-                Err(e) => e,
-                Ok(()) => super::pool::SizeRefusal("These mods do not fit together.".into()).into(),
+        let max = self.max;
+        // The others keep their quality, and need not be planned at any other step.
+        let reduced: Vec<usize> = (0..base.len()).filter(|&i| base[i] > 0).collect();
+        for more in 1..=HARDLY_SEEN {
+            for &i in reduced.iter().filter(|&&i| base[i] + more <= max) {
+                let mut steps = base.to_vec();
+                steps[i] += more;
+                if self.check(&steps)? {
+                    return Ok(steps);
+                }
             }
-        };
-        let n = base.len();
-        if self.max == 0 || !self.check(&vec![self.max; n])? {
-            let e = refusal(self);
-            return Err(if self.max == 0 {
-                e
-            } else {
-                e.context("they do not fit together, not even with every mod's textures reduced as far as allowed")
-            });
         }
-        let may: Vec<usize> = (0..n).filter(|&i| base[i] < self.max).collect();
+        let may: Vec<usize> = (0..base.len()).filter(|&i| base[i] < max).collect();
+        // One mod is enough most of the time.
+        let mut best: Option<Vec<u8>> = None;
+        for &i in &may {
+            if self.may_help(base, i)? {
+                let one = self.with_one(base, i)?;
+                best = one.filter(|s| best.as_ref().is_none_or(|b| sum(s) < sum(b))).or(best);
+            }
+        }
+        if best.is_none() && may.len() > 1 && self.check(&vec![max; base.len()])? {
+            best = Some(self.with_several(base, &may)?);
+        }
+        if let Some(steps) = best {
+            return Ok(steps);
+        }
+        let e = match self.stack(base).and_then(|c| (self.fits)(&c)) {
+            Err(e) => e,
+            Ok(()) => super::pool::SizeRefusal("These mods do not fit together.".into()).into(),
+        };
+        Err(if max == 0 {
+            e
+        } else {
+            e.context("they do not fit together, not even with every mod's textures reduced as far as allowed")
+        })
+    }
+
+    /// Whether the stack could fit with mod `i` reduced: not when the others do not even fit without it.
+    fn may_help(&mut self, base: &[u8], i: usize) -> Result<bool> {
+        let mut others = self.stack(base)?;
+        others.remove(i);
+        Ok(others.is_empty() || !(self.fits)(&others).is_err_and(|e| is_size_refusal(&e)))
+    }
+
+    /// The lowest step of mod `i` above that of `base` with which the stack fits.
+    fn with_one(&mut self, base: &[u8], i: usize) -> Result<Option<Vec<u8>>> {
+        // Of one that is reduced anyway the next steps were tried ([`Search::least`]). The first one left is
+        // often enough.
+        let first = base[i] + 1 + if base[i] > 0 { HARDLY_SEEN } else { 0 };
+        let mut steps = base.to_vec();
+        for step in [first.min(self.max), self.max] {
+            steps[i] = step;
+            if self.check(&steps)? {
+                if step > first {
+                    self.lower(&mut steps, i, first + 1)?;
+                }
+                return Ok(Some(steps));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The steps of as few of the mods `may` as possible, two at least, above those of `base` with which the
+    /// stack fits: it does with all of them at the last step.
+    fn with_several(&mut self, base: &[u8], may: &[usize]) -> Result<Vec<u8>> {
         let mut tries = 0usize;
-        for k in 1..=may.len() {
-            let mut best: Option<(u32, Vec<u8>)> = None;
+        for k in 2..=may.len() {
+            let mut best: Option<Vec<u8>> = None;
             let mut pick: Vec<usize> = (0..k).collect();
             loop {
                 tries += 1;
                 if tries > MAX_TRIES {
-                    return match best {
-                        Some((_, steps)) => Ok(steps),
-                        None => self.relaxed(base),
-                    };
+                    return best.map_or_else(|| self.relaxed(base), Ok);
                 }
                 let chosen: Vec<usize> = pick.iter().map(|&p| may[p]).collect();
                 let mut steps = base.to_vec();
@@ -172,20 +251,19 @@ impl<C: FnMut(&ModDescriptor) -> Result<ModConditions>, F: FnMut(&[ModConditions
                     for &i in &chosen {
                         self.lower(&mut steps, i, base[i] + 1)?;
                     }
-                    let sum = steps.iter().map(|&s| s as u32).sum();
-                    if best.as_ref().is_none_or(|(b, _)| sum < *b) {
-                        best = Some((sum, steps));
+                    if best.as_ref().is_none_or(|b| sum(&steps) < sum(b)) {
+                        best = Some(steps);
                     }
                 }
                 if !next_pick(&mut pick, may.len()) {
                     break;
                 }
             }
-            if let Some((_, steps)) = best {
+            if let Some(steps) = best {
                 return Ok(steps);
             }
         }
-        Ok(vec![self.max; n])
+        Ok(vec![self.max; base.len()])
     }
 
     /// Give mod `i` of `steps`, which fit, the lowest step from `from` on that still fits (more reduction
@@ -213,6 +291,10 @@ impl<C: FnMut(&ModDescriptor) -> Result<ModConditions>, F: FnMut(&[ModConditions
         }
         Ok(steps)
     }
+}
+
+fn sum(steps: &[u8]) -> u32 {
+    steps.iter().map(|&s| s as u32).sum()
 }
 
 /// Choices of mods to reduce that are tried before settling for [`Search::relaxed`]: all there are of nine
@@ -259,6 +341,7 @@ mod tests {
             skin_id: 0,
             reduction: d.reduction,
             without: Vec::new(),
+            under: Vec::new(),
             files: (0, 0),
             parts: Vec::new(),
             locks: Vec::new(),
@@ -273,14 +356,14 @@ mod tests {
 
     /// Mods of `sizes[i][step]` units in a room of `room`.
     fn run(sizes: &[[u32; 4]], room: u32, max: u8, refuse: &[&[u8]]) -> Result<Vec<u8>, Refusal> {
+        let index = |id: &str| -> usize { id[1..].parse().unwrap() };
         let need =
-            |c: &[ModConditions]| -> u32 { c.iter().enumerate().map(|(i, c)| sizes[i][c.reduction as usize]).sum() };
+            |c: &[ModConditions]| -> u32 { c.iter().map(|c| sizes[index(&c.mod_id)][c.reduction as usize]).sum() };
         solve_least_reduced(
             &descs(sizes.len()),
             max,
             |d| {
-                let i: usize = d.id[1..].parse().unwrap();
-                if sizes[i][d.reduction as usize] > room {
+                if sizes[index(&d.id)][d.reduction as usize] > room {
                     bail!(SizeRefusal(format!("{} is too large", d.name)));
                 }
                 Ok(cond(d))
@@ -319,6 +402,10 @@ mod tests {
         assert_eq!(run(&[[5, 4, 4, 4], [5, 4, 4, 4]], 8, 3, &[]).unwrap(), vec![1, 1]);
         // A mod that needs a step to be installed at all keeps it.
         assert_eq!(run(&[[12, 11, 6, 5], [4, 4, 4, 4]], 10, 3, &[]).unwrap(), vec![2, 0]);
+        // One or two steps more of a mod that is reduced anyway: rather that than another one.
+        assert_eq!(run(&[[4, 3, 3, 3], [12, 11, 7, 6]], 10, 3, &[]).unwrap(), vec![0, 3]);
+        assert_eq!(run(&[[4, 3, 3, 3], [12, 7, 7, 6]], 10, 3, &[]).unwrap(), vec![0, 3]);
+        assert_eq!(run(&[[4, 3, 3, 3], [12, 11, 7, 7]], 10, 3, &[]).unwrap(), vec![1, 2]);
         // Not even everything reduced fits.
         let e = run(&[[5, 4, 4, 4], [5, 4, 4, 4]], 7, 3, &[]).unwrap_err();
         assert!(is_size_refusal(&e.error) && format!("{:#}", e.error).contains("needs 10"), "{:#}", e.error);
@@ -331,6 +418,68 @@ mod tests {
         assert_eq!(run(&sizes, 10, 3, &[&[0, 0], &[1, 0]]).unwrap(), vec![0, 1]);
         // Without permission the refusal stands.
         assert!(format!("{:#}", run(&sizes, 10, 0, &[&[0, 0]]).unwrap_err().error).contains("refused by the proof"));
+    }
+
+    /// A mod is planned at another step only when that may make the room: not while one that is reduced anyway
+    /// does, nor when there is none even without it.
+    #[test]
+    fn the_others_are_not_planned_at_other_steps() {
+        for (needed, more) in [(8, vec![7, 8]), (9, vec![7, 8, 9]), (10, vec![7, 8, 9, 12, 11, 10])] {
+            let mut asked = Vec::new();
+            let mut mods = descs(3);
+            mods[1].reduction = 6;
+            let room = |c: &[ModConditions]| c.iter().all(|c| c.mod_id != "m1" || c.reduction >= needed);
+            let steps = solve_least_reduced(
+                &mods,
+                12,
+                |d| {
+                    asked.push((d.id.clone(), d.reduction));
+                    Ok(cond(d))
+                },
+                // Alone each has room.
+                |c| if c.len() == 1 || room(c) { Ok(()) } else { Err(SizeRefusal("too large".into()).into()) },
+                |c| Ok(steps(c)),
+            );
+            assert_eq!(steps.unwrap(), vec![0, needed, 0]);
+            let others = asked.iter().filter(|(m, _)| m != "m1");
+            assert!(others.clone().count() == 2 && others.clone().all(|(_, step)| *step == 0), "{asked:?}");
+            let own: Vec<u8> = asked.iter().filter(|(m, _)| m == "m1").map(|(_, step)| *step).collect();
+            assert_eq!(own, [vec![6], more].concat());
+        }
+    }
+
+    /// The lowest step that is enough, at least the one asked for, without trying them all.
+    #[test]
+    fn the_lowest_step_is_found_in_few_tries() {
+        for (from, needed) in (0..=13).flat_map(|needed| [(0u8, needed), (2, needed), (7, needed)]) {
+            let mut asked = Vec::new();
+            let m = ModDescriptor { reduction: from, ..descs(1).remove(0) };
+            let got = lowest_step(&m, 12, |d| {
+                asked.push(d.reduction);
+                if d.reduction < needed {
+                    bail!(SizeRefusal(format!("too large at step {}", d.reduction)));
+                }
+                Ok(cond(d))
+            });
+            match got {
+                Ok(c) => assert!(needed <= 12 && c.reduction == needed.max(from), "{from}, {needed}: {asked:?}"),
+                Err(e) => {
+                    assert!(needed == 13 && is_size_refusal(&e), "{from}, {needed}: {e:#}");
+                    assert!(format!("{e:#}").ends_with(&format!("allowed: too large at step {from}")), "{e:#}");
+                }
+            }
+            assert!(asked.len() <= 8, "{from}, {needed}: {asked:?}");
+        }
+        // Without permission only the step asked for is tried.
+        for from in [0, 4] {
+            let mut asked = Vec::new();
+            let m = ModDescriptor { reduction: from, ..descs(1).remove(0) };
+            let e = lowest_step(&m, 0, |d| {
+                asked.push(d.reduction);
+                bail!(SizeRefusal("too large".into()))
+            });
+            assert_eq!((e.unwrap_err().to_string(), asked), ("too large".to_string(), vec![from]));
+        }
     }
 
     #[test]
@@ -378,7 +527,7 @@ mod tests {
             &descs(2),
             3,
             |d| Ok(cond(d)),
-            |_| bail!("both modify x.bin"),
+            |c| if c.len() == 1 { Ok(()) } else { bail!("both modify x.bin") },
             |_| unreachable!(),
         )
         .unwrap_err();

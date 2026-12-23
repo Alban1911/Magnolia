@@ -14,7 +14,6 @@ use crate::catalog::{Catalog, ContainerWad};
 use crate::files::norm_path;
 use crate::game::index::GameIndex;
 use std::collections::HashSet;
-use std::process::Command;
 
 mod applier;
 mod backup;
@@ -22,6 +21,7 @@ mod container;
 mod directives;
 mod dry_run;
 mod index;
+mod league;
 mod part;
 mod query;
 mod remove;
@@ -42,6 +42,7 @@ pub use directives::{ApplyDirectives, ModDirectives, PartDirectives};
 use index::other_game_dir;
 pub use index::stock_index;
 pub(crate) use index::{applied_to_other_game_dir, pristine_index};
+pub(crate) use league::is_league_running;
 pub use part::PartRequirements;
 pub(crate) use part::{
     container_warnings, container_writes, view_tocs, ContainerPayload, PartPlanner, PlannedPart, PreparedPart,
@@ -49,7 +50,7 @@ pub(crate) use part::{
 pub use query::read_active_mod_mounts;
 pub(crate) use query::{
     applied_by_another_copy, game_patch_notice, game_repair_notice, read_active_mods, read_applied_records,
-    read_skipped_files, state_problem,
+    read_mods_in_game, read_skipped_files, state_problem,
 };
 pub use remove::{remove_mod, restore_all};
 use schema::{joined_names, read_state_lenient, remove_file_quiet, state_file, write_state};
@@ -70,27 +71,6 @@ pub(crate) fn wads_with_patched_slots<S: AsRef<str>>(
         out.extend(st.patched_slots.iter().map(|p| norm_path(&p.target_rel)));
     }
     out
-}
-
-/// Whether a game is running: no game file may change then. Never in unit tests: their installs are
-/// made up, and must not depend on what runs on the machine.
-pub(crate) fn is_league_running() -> bool {
-    !cfg!(test) && find_league_process()
-}
-
-fn find_league_process() -> bool {
-    let mut cmd = Command::new("tasklist");
-    cmd.args(["/FI", "IMAGENAME eq League of Legends.exe", "/NH"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let Ok(out) = cmd.output() else {
-        return false;
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    s.to_ascii_lowercase().contains("league of legends.exe")
 }
 
 #[cfg(test)]

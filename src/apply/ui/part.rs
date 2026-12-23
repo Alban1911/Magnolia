@@ -59,6 +59,12 @@ impl<'e> UiPart<'e> {
         let mounts = all.iter().map(|m| norm_path(&m.rel)).collect();
         Ok(UiPart { loaded, index, live, analysis, mounts, late })
     }
+
+    /// See [`PlannedPart::follows`].
+    fn follows(&self) -> Vec<(String, u32)> {
+        let stock = self.analysis.bins.iter().filter(|b| b.stock);
+        stock.flat_map(|b| b.owners.iter().map(|(rel, e)| (norm_path(rel), e.off))).collect()
+    }
 }
 
 impl PartPlanner for UiPart<'_> {
@@ -94,9 +100,11 @@ impl PartPlanner for UiPart<'_> {
             entry: ("UI/HUD".to_string(), 0),
             tag: "ui".to_string(),
             items: std::mem::take(&mut plan.items),
+            levels: None,
             shader_needs: Vec::new(),
             directives,
             stock_writes: chunks.keys,
+            follows: self.follows(),
             warnings,
             skipped: Vec::new(),
             summary: summary.join("\n"),

@@ -128,27 +128,29 @@ fn parse_skin_bin_path(path: &str) -> Option<(String, u32)> {
     Some((character.to_string(), id.parse().ok()?))
 }
 
-/// The character folders (`characters/<c>/`) the mod's paths and BIN strings name.
-fn named_characters(loaded: &LoadedMod) -> BTreeSet<String> {
-    fn note(path: &str, out: &mut BTreeSet<String>) {
-        let path = norm_path(path);
-        let mut rest = path.as_str();
-        while let Some((_, after)) = rest.split_once("characters/") {
-            rest = after;
-            let Some((c, _)) = rest.split_once('/') else { break };
-            if !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !out.contains(c) {
-                out.insert(c.to_string());
-            }
+/// Adds the character folders (`characters/<c>/`) `path` names to `out`.
+pub fn characters_in(path: &str, out: &mut BTreeSet<String>) {
+    let path = norm_path(path);
+    let mut rest = path.as_str();
+    while let Some((_, after)) = rest.split_once("characters/") {
+        rest = after;
+        let Some((c, _)) = rest.split_once('/') else { break };
+        if !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !out.contains(c) {
+            out.insert(c.to_string());
         }
     }
+}
+
+/// The character folders the mod's paths and BIN strings name.
+fn named_characters(loaded: &LoadedMod) -> BTreeSet<String> {
     let named: Vec<BTreeSet<String>> = loaded
         .entries
         .par_iter()
         .map(|e| {
             let mut out = BTreeSet::new();
-            e.path_hint.iter().for_each(|p| note(p, &mut out));
+            e.path_hint.iter().for_each(|p| characters_in(p, &mut out));
             if is_prop_like(&e.data) {
-                path_strings(&e.data).for_each(|s| note(s, &mut out));
+                path_strings(&e.data).for_each(|s| characters_in(s, &mut out));
             }
             out
         })

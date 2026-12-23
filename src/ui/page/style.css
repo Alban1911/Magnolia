@@ -327,6 +327,9 @@ main {
 .banner p { margin: 0; }
 .banner p + p, .banner details + p { margin-top: 0.4rem; }
 .banner .btn { flex-shrink: 0; }
+.banner-update { border-color: color-mix(in oklch, var(--primary) 55%, transparent); background: var(--accent); }
+.banner-update > div { display: flex; gap: 0.35rem; }
+.banner-update svg { width: 0.85rem; height: 0.85rem; }
 summary { cursor: pointer; }
 /* What is behind a message, for who wants to know. */
 .details { margin-top: 0.2rem; font-size: 0.72rem; opacity: 0.85; }
@@ -373,10 +376,17 @@ summary { cursor: pointer; }
   margin-right: 0.2rem;
 }
 
-.filter-group {
-  display: inline-flex;
-  flex-wrap: wrap;
+.filters {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
   margin-bottom: 1rem;
+}
+.filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
   padding: 0.15rem;
   border-radius: 0.5rem;
   border: 1px solid var(--border);
@@ -396,11 +406,78 @@ summary { cursor: pointer; }
   cursor: pointer;
   transition: background-color 0.12s, color 0.12s;
 }
+.filter-group[hidden] { display: none; }
 .filter-btn:hover { color: var(--foreground); }
 .filter-btn.active {
   background: var(--primary);
   color: var(--primary-foreground);
 }
+
+/* Champion Skin: as its champions, and the one opened, or as a list with a filter for each */
+#layoutGroup { flex-shrink: 0; flex-wrap: nowrap; }
+#layoutGroup .filter-btn { display: flex; padding: 0.25rem 0.45rem; }
+#layoutGroup svg { width: 0.9rem; height: 0.9rem; }
+#championGroup { margin: -0.6rem 0 1rem; }
+.champions {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+.champion {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: none;
+  border-radius: 0.6rem;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+.champion:hover { background: var(--muted); }
+.champion-face {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 6rem;
+  height: 6rem;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--muted);
+  box-shadow: 0 0 0 1px var(--border);
+  color: var(--muted-foreground);
+  font-size: 1.5rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  transition: transform 0.15s;
+}
+.champion:hover .champion-face { transform: scale(1.05); }
+.champion.enabled .champion-face { box-shadow: 0 0 0 2px var(--primary); }
+.champion-face img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.champion-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+.champion-count { margin-top: -0.35rem; font-size: 0.74rem; color: var(--muted-foreground); }
+.champion-count b { font-weight: 500; color: var(--primary); }
+.champion-head { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.75rem; }
+.champion-head .btn { margin-left: -0.55rem; }
+.champion-head h3 { margin: 0; font-size: 0.88rem; font-weight: 500; }
 
 /* Cards */
 .grid {

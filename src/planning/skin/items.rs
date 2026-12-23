@@ -1,6 +1,7 @@
 //! What a skin writes, whatever containers are mounted: the files that stay in place, the files
 //! that need a container slot, and the BINs to rewrite for them.
 
+use super::around::load_around;
 use super::*;
 use crate::files::norm_path;
 use crate::formats::textures::lossless_shrink_for_slot;
@@ -23,8 +24,8 @@ pub struct SkinItems {
     pub(super) kept_original: Vec<(String, Vec<String>)>,
 }
 
-/// `d` when it is a BIN.
-fn stock_bin(index: &GameIndex, rel: &str, e: &TocEntry) -> Option<Arc<Vec<u8>>> {
+/// The content of a stock entry, when it is a BIN.
+pub(super) fn stock_bin(index: &GameIndex, rel: &str, e: &TocEntry) -> Option<Arc<Vec<u8>>> {
     index.read_entry(rel, e).ok().filter(|d| is_prop_like(d)).map(Arc::new)
 }
 
@@ -352,6 +353,7 @@ impl SkinItems {
         }
         check_reachable(an, &items, &facts, &referenced)?;
         let kept_original = check_followed(&items, &cross, &bins)?;
+        load_around(input, &mut bins, &targets)?;
         let relocated = items.len();
         Ok(SkinItems { items: merge_identical(items, loaded), relocated, in_place, unchanged, bins, kept_original })
     }

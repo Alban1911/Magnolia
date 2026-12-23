@@ -6,13 +6,15 @@
 //! - [`packing`]: making data fit a slot of an archive exactly;
 //! - [`planning`]: deciding where every file of the mods goes;
 //! - [`apply`]: writing it, and restoring the stock files;
-//! - [`ui`]: the page the user sees, and what it does.
+//! - [`ui`]: the page the user sees, and what it does;
+//! - [`log`]: a short record of all that, for reports.
 
 pub mod apply;
 pub mod catalog;
 mod files;
 pub mod formats;
 pub mod game;
+pub mod log;
 pub mod packing;
 pub mod planning;
 pub mod ui;

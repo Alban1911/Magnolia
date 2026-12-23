@@ -127,7 +127,13 @@ fn sort_files(claim: &Claim, targets: Vec<BinUnit>, index: &GameIndex, not_stock
             if u.stock_owners.is_empty() {
                 out.new_bins.push(u);
             } else {
-                bins.push(BinUnit { label: u.label, hash: u.hash, owners: u.stock_owners, bytes: u.data });
+                bins.push(BinUnit {
+                    label: u.label,
+                    hash: u.hash,
+                    owners: u.stock_owners,
+                    bytes: u.data,
+                    stock: false,
+                });
             }
             continue;
         }

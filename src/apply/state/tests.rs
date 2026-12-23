@@ -1,5 +1,5 @@
 //! Tests of the apply state. Those with whole mods on made-up installs are in `shared` (containers) and
-//! `shaders` (custom shaders); those of taking mods off in `restore`.
+//! `shaders` (custom shaders); those of mods installed as one in `joined`, of taking mods off in `restore`.
 
 use super::applier::merge_outcomes;
 use super::backup::commit_state;
@@ -16,6 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use support::*;
 
+mod joined;
 mod restore;
 mod shaders;
 pub(crate) mod shared;
@@ -139,6 +140,7 @@ fn directives_compare_in_canonical_form() {
         reduction: 0,
         spare_used: Vec::new(),
         without: Vec::new(),
+        under: Vec::new(),
     };
     let back: AppliedRecord = serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
     assert_eq!(back, rec);

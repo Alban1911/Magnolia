@@ -65,6 +65,7 @@ mod env;
 mod files;
 mod finalize;
 mod fits;
+mod given;
 mod planner;
 mod referrers;
 mod resolve;
@@ -77,9 +78,10 @@ pub use chunks::{shared_chunks, ChunkWrite, SharedChunks};
 pub use env::{OverrideInput, PlanEnv};
 pub use files::{OverridePlan, Placement, PlannedFile};
 pub use finalize::{finalize_container, finalize_stock};
+pub use given::{Given, Stored};
 pub use planner::plan;
 pub use referrers::{relocation_referrers_many, RelocationReferrers};
-pub use slots::{assign_with_shaders, AssignFailure, AssignOptions, BinPlacement, SlotAssignment};
+pub use slots::{assign_with_shaders, AssignFailure, AssignOptions, AssignedSlot, BinPlacement, SlotAssignment};
 pub use warnings::{kept_original_warning, too_big_for_catalog};
 
 /// A file of the install: the Game-relative path of its WAD ([`norm_path`]) and its path hash.

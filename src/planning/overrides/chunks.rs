@@ -30,6 +30,8 @@ pub struct SharedChunks {
     /// Exact locks: every path stored in a written chunk, `(lowercase Game-relative WAD, path
     /// hash)`, sorted (`GameIndex::chunk_aliases`).
     pub keys: Vec<(String, u64)>,
+    /// The chunks no mod content goes to (see [`ChunkWrite::from_mod`]): WAD and offset.
+    pub follows: Vec<(String, u32)>,
     /// Indices of writes that repeat an earlier write of the same chunk with the same content:
     /// not written again.
     pub duplicates: Vec<usize>,
@@ -90,7 +92,9 @@ pub fn shared_chunks(
             }
             out.keys.push(key);
         }
-        if w.from_mod && others > 0 {
+        if !w.from_mod {
+            out.follows.push((wad, w.entry.off));
+        } else if others > 0 {
             changed.push(format!("{} ({others} other path(s))", w.label));
         }
     }

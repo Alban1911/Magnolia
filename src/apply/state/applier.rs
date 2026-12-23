@@ -226,6 +226,7 @@ impl<'a> Applier<'a> {
             content: open.content.clone(),
             spare_used: open.spare_used.clone(),
             without: open.desc.without.clone(),
+            under: open.desc.under.clone(),
             directives: ModDirectives { parts },
         };
         let Some(mut st) = load_state(&self.state_dir)? else { return Ok(()) };

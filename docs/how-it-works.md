@@ -21,7 +21,7 @@ Files stored raw (type 0) or compressed (type 3) can be slots. Those stored in [
 (type 4) are never written.
 
 If a check fails anyway, the game stops with *Installation is corrupt* and the Riot client repairs the files. The error code
-is in `Logs\GameLogs\<date>\*_r3dlog.txt`: add those lines to a report.
+is in `Logs\GameLogs\<date>\*_r3dlog.txt`. Magnolia copies those lines into its own log.
 
 ## Where a file goes
 
@@ -53,8 +53,9 @@ those sizes and that checksum (`src/packing`).
 - **Raw slots** only take formats that were seen to work there in the game. Textures become DDS, because the game reads
   TEX files from the end.
 - **Quality** is only lowered when a mod doesn't fit otherwise, and as little as possible: first the compressed format of
-  the game's own textures, then smaller sizes, the largest files first. The user can turn this off. Texture packs too large
-  for the game are the exception: they always get the game's own sizes.
+  the game's own textures, then smaller sizes, the largest files first, then a growing share of the rest, starting with the
+  textures that lose the least detail. The user can turn this off. Texture packs too large for the game are the exception:
+  they always get the game's own sizes.
 
 ## When a file moves
 
@@ -65,6 +66,8 @@ A file in another slot has another path, so everything that names it must follow
 3. It rewrites those BINs, and puts each in its own slot. One that has become too large goes to another slot, and a small
    **stub** that only links to it takes its place.
 4. A skin or map BIN that no slot can hold is split into several that link to each other.
+5. The BIN of a companion whose slot is too small even for a stub (Jinx's trap) stays as it is. The champion's skin BIN
+   loads the new version before and after it, and the game then uses the new one.
 
 If a BIN that must follow can't be changed, the mod is refused. Before anything is written, every path in the new BINs is
 looked up again in the game as it will be. One that worked before and no longer does, or that still leads to the stock
@@ -78,6 +81,8 @@ file, stops the installation.
 - **Custom shaders** (DirectX 11) go into unused TFT shaders of the same kind, and the mod's shader definitions name
   those. One that an installed mod or a League file uses is never overwritten.
 - **Copies in map WADs.** Map WADs hold copies of champion files. They are changed together.
+- **Edited BINs.** When a `game_data.yaml` edits a map BIN that also names a file that moves, the edited BIN is treated like
+  a file of the mod.
 - **Shared data.** Some stock files share their stored data. When a mod changes one and ships the other unchanged, the
   unchanged one follows.
 - **Sound banks** that move get the ID their new path implies, and the mod's banks that load them follow. If a stock bank
@@ -109,7 +114,12 @@ Each mod is split into parts: one per champion skin (with the character's compan
 `game_data.yaml`, one for its shaders, and one for all other files.
 
 1. Each mod is planned alone. One that can't be installed is left out.
-2. Of two mods that write the same stock file, the one turned on last stays. If they only share a few pictures, both do.
+2. Mods that write the same stock file are compared:
+   - If they change different things about it (one edits a BIN, the other moved a file this BIN names), they are planned
+     again as one mod: the files of both, and the edits of both `game_data.yaml`. This is done in memory, from the mod
+     files and the installed game, so nothing has to be redone by hand after a patch.
+   - If they only share a few pictures, both stay, with those of the newer mod.
+   - Otherwise the one turned on last stays.
 3. All files that need a slot go into one pool. Magnolia tries the fewest containers first, and among those the mounts that
    matter least, then the smallest download. The files with the fewest possible slots get theirs first, and others move if
    needed. If it finds no place for a file, there is none in those containers.
@@ -117,6 +127,9 @@ Each mod is split into parts: one per champion skin (with the character's compan
 
 A new mod uses what the others left free. Only when that isn't enough is the whole set planned and applied again; if that
 fails, the mods from before are put back. The order in which mods are turned on only matters for step 2.
+
+When the room runs out, quality is lowered in as few mods as possible, starting with one that is lowered already. A mod
+turned off is taken out alone: the others stay as they are, unless one of them can now look clearly better.
 
 ## Writing and restoring
 
@@ -130,6 +143,10 @@ Each part is written in this order:
 
 After a crash, the next start can therefore restore everything. A backup is only written back over exactly what Magnolia
 wrote (SHA-256): files that a League update replaced meanwhile are left alone.
+
+Closing Magnolia restores everything too, unless the user turned that off. The window is gone at once and the program ends
+once the files are back, which waits for the end of a match. When Windows shuts down, Magnolia asks it to wait, and is
+closed after League.
 
 Only one Magnolia runs at a time. A copy with its own state folder refuses a game that another copy has mods in. Nothing is
 written while a match is open.

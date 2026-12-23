@@ -13,7 +13,8 @@
 //! A BIN (mod or rewritten stock) is itself written in place when it fits its own stock slot; otherwise
 //! it is hosted in a container slot and its stock slot gets a one-dependency stub ([`build_stub_bin`])
 //! linking a synthesized `.bin` path, so nothing that references it changes. The chosen skin BIN's own
-//! slot is the user's stock `skin{skin_id}.bin`.
+//! slot is the user's stock `skin{skin_id}.bin`. The skin BIN of a companion whose slot has no room for
+//! even a stub is loaded another way (`around`).
 //!
 //! Where the containers are mounted is not this module's business: [`SkinItems`] is what the skin
 //! writes whatever the containers, and [`SkinItems::plan_in`] places it in the slots of a
@@ -38,6 +39,7 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod around;
 mod host;
 mod items;
 mod model;

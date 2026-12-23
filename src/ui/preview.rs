@@ -1,4 +1,5 @@
-//! The picture on a mod's card: from the mod's own files, else the champion's official splash art.
+//! The picture on a mod's card: from the mod's own files, else the champion's official splash art. And the
+//! portraits of the champions.
 
 use super::state::SharedApp;
 use crate::files::norm_path;
@@ -233,6 +234,15 @@ pub(super) fn thumbnail(app: &SharedApp, id: &str) -> Option<(&'static str, Vec<
     Some(("image/jpeg", champion_splash(app, &champion?, skin_id)?))
 }
 
+/// The official portrait (JPEG) of a champion the library has a mod for.
+pub(super) fn portrait(app: &SharedApp, champion: &str) -> Option<Vec<u8>> {
+    if !app.mods.lock().unwrap().iter().any(|m| m.champion.as_deref() == Some(champion)) {
+        return None;
+    }
+    let id = champion_id(app, champion);
+    official_picture(app, &format!("{id}_portrait.jpg"), &[format!("tiles/{id}_0")])
+}
+
 /// The champions of the current patch by lower-case name, from Riot's Data Dragon: `"monkeyking"` and
 /// `"wukong"` are both `"MonkeyKing"`.
 fn fetch_champion_ids() -> Option<HashMap<String, String>> {
@@ -276,16 +286,21 @@ fn champion_id(app: &SharedApp, champion: &str) -> String {
     chars.next().map_or(String::new(), |c| c.to_ascii_uppercase().to_string() + chars.as_str())
 }
 
-/// The official splash art of a champion's skin (else of the champion), kept once downloaded.
+/// The official splash art of a champion's skin (else of the champion).
 fn champion_splash(app: &SharedApp, champion: &str, skin_id: u32) -> Option<Vec<u8>> {
     let id = champion_id(app, champion);
+    let pictures = [format!("centered/{id}_{skin_id}"), format!("centered/{id}_0"), format!("splash/{id}_0")];
+    official_picture(app, &format!("{id}_{skin_id}.jpg"), &pictures)
+}
+
+/// The first of these `pictures` that Data Dragon has, kept as `file` once downloaded.
+fn official_picture(app: &SharedApp, file: &str, pictures: &[String]) -> Option<Vec<u8>> {
     let dir = app.champs_dir();
     let _ = fs::create_dir_all(&dir);
-    let cached = dir.join(format!("{id}_{skin_id}.jpg"));
+    let cached = dir.join(file);
     if let Some(bytes) = fs::read(&cached).ok().filter(|b| !b.is_empty()) {
         return Some(bytes);
     }
-    let pictures = [format!("centered/{id}_{skin_id}"), format!("centered/{id}_0"), format!("splash/{id}_0")];
     pictures.iter().find_map(|picture| {
         let url = format!("https://ddragon.leagueoflegends.com/cdn/img/champion/{picture}.jpg");
         let mut bytes = Vec::new();

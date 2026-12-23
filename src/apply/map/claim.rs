@@ -151,7 +151,7 @@ pub(super) fn claim_mod_files<'a>(
 
 /// Installed WAD(s) holding `hash` for a mod file filed under `wad_name`: the named WAD when it is
 /// installed (and not a mounted container) and holds the hash, else every WAD that holds it.
-fn locate_entry(index: &GameIndex, wad_name: &str, hash: u64, excluded: &[&str]) -> Vec<String> {
+pub(super) fn locate_entry(index: &GameIndex, wad_name: &str, hash: u64, excluded: &[&str]) -> Vec<String> {
     if let Some(rel) = index.rel(wad_name) {
         let is_excluded = excluded.iter().any(|x| norm_path(x) == norm_path(rel));
         if !is_excluded && index.toc(rel).is_ok_and(|t| t.contains(hash)) {

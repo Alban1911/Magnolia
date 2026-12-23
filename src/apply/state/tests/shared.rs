@@ -6,10 +6,14 @@ use crate::apply::state::container::sha256_file;
 use crate::apply::state::schema::{state_file, write_state};
 use crate::apply::state::*;
 use crate::files::norm_path;
+use crate::formats::propbin::{
+    decode_object, encode_object, fnv1a_32, BinField, BinObject, BinValue, PropBin, KIND_U32,
+};
+use crate::formats::textures::tests::tiny_tex;
 use crate::formats::wad;
 use crate::planning::overrides::test_support::{bin_with_refs, noise};
 use crate::planning::stack_solver::pool::is_size_refusal;
-use crate::planning::stack_solver::{solve_and, StackSolution};
+use crate::planning::stack_solver::{solve_and, ModConditions, StackSolution, StockLock};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -17,11 +21,12 @@ use std::path::{Path, PathBuf};
 
 const GLOBAL: &str = "DATA/FINAL/Global.wad.client";
 /// Per mod: the stock WAD its files are in.
-const MODS: [(&str, &str); 4] = [
+const MODS: [(&str, &str); 5] = [
     ("a", "DATA/FINAL/UI.wad.client"),
     ("b", GLOBAL),
     ("c", "DATA/FINAL/Shaders.wad.client"),
     ("d", "DATA/FINAL/UI.wad.client"),
+    ("m", "DATA/FINAL/Maps/Shipping/Map11.wad.client"),
 ];
 const ALL: [&str; 4] = ["a", "b", "c", "d"];
 /// Decoded sizes of the three files every mod needs a slot for: each fits the slots of one container
@@ -40,6 +45,20 @@ fn bin_path(m: &str) -> String {
     format!("data/ux/{m}.bin")
 }
 
+/// The object of the BIN of every mod that names no file: its `mValue` is 5 in the game.
+const NUMBER: u32 = 0x2fff;
+
+/// `bin` with the object [`NUMBER`], of the value `value`.
+fn numbered(bin: &[u8], value: u32) -> Vec<u8> {
+    let mut pb = PropBin::parse(bin).unwrap();
+    let value = BinValue::Fixed(KIND_U32, value.to_le_bytes().to_vec());
+    let o =
+        BinObject { path_hash: NUMBER, class_hash: 0x5555, fields: vec![BinField { name: fnv1a_32("mValue"), value }] };
+    pb.classes.push(o.class_hash);
+    pb.objects.push(encode_object(&o).unwrap());
+    pb.to_bytes()
+}
+
 fn small(m: &str) -> String {
     format!("assets/ux/{m}_small.dds")
 }
@@ -49,11 +68,17 @@ fn content(m: &str, i: usize) -> Vec<u8> {
     noise(b"DDS ", SIZES[i], (m.as_bytes()[0] as u32) * 100 + 2 * i as u32)
 }
 
-/// What the tests ask of mods "a" to "d".
+/// The BIN of mod `m` with the value `value` in [`NUMBER`].
+fn bin_of(m: &str, value: u32) -> Vec<u8> {
+    let names: Vec<String> = (0..3).map(|i| texture(m, i)).chain([small(m)]).collect();
+    numbered(&bin_with_refs(&names.iter().map(String::as_str).collect::<Vec<_>>(), true), value)
+}
+
+/// What the tests ask of the mods [`MODS`].
 impl Stage {
     /// An install with three containers of `per_container` slots, one per file size, and the archives of
-    /// the four mods.
-    fn shared(name: &str, per_container: usize) -> Stage {
+    /// the mods.
+    pub(super) fn shared(name: &str, per_container: usize) -> Stage {
         Stage::with_tft(name, per_container, 0)
     }
 
@@ -67,7 +92,7 @@ impl Stage {
             for (i, n) in names.iter().enumerate() {
                 e.push((n.clone(), 3, noise(b"DDS ", 600, 40 + i as u32)));
             }
-            e.push((bin_path(m), 3, bin_with_refs(&names.iter().map(String::as_str).collect::<Vec<_>>(), true)));
+            e.push((bin_path(m), 3, bin_of(m, 5)));
         }
         // Slots: type 3 of 60 KB, raw of 30 KB, type 3 of 20 KB.
         let kinds = [("large", 3, 60_000), ("raw", 0, 30_000), ("small", 3, 20_000)];
@@ -99,16 +124,42 @@ impl Stage {
 
     /// Whether the game shows mod `m`: its BIN names a file for each texture, found in exactly one
     /// installed WAD, with the mod's content. Returns the WADs the textures are in.
-    fn shown(&self, m: &str) -> Option<Vec<String>> {
+    pub(super) fn shown(&self, m: &str) -> Option<Vec<String>> {
         let found = self.large(m)?;
         let own = self.read(wad_of(m), wad::path_hash(&small(m)))?;
         own.starts_with(&noise(b"DDS ", 500, 77)).then_some(found)
     }
 
+    /// A mod that sets the [`NUMBER`] of mod `m` to `value` with a `game_data.yaml`.
+    pub(super) fn pack_edit(&self, name: &str, m: &str, value: u32) {
+        let edit = format!("'0x{NUMBER:08x}':\n      mValue: {value}");
+        self.pack(name, Some(&format!("modules:\n- target: {}\n  edits:\n  - {edit}\n", bin_path(m))), &[]);
+    }
+
+    /// A mod that brings its own BIN of mod `m`, with the [`NUMBER`] `value`.
+    pub(super) fn pack_bin(&self, name: &str, m: &str, value: u32) {
+        self.pack(name, None, &[(wad_of(m), bin_path(m), bin_of(m, value))]);
+    }
+
+    /// The [`NUMBER`] of mod `m` in the game.
+    pub(super) fn number(&self, m: &str) -> u32 {
+        let pb = PropBin::parse(&self.read(wad_of(m), wad::path_hash(&bin_path(m))).unwrap()).unwrap();
+        let object = |i: usize| decode_object(pb.classes[i], &pb.objects[i]).unwrap();
+        let o = (0..pb.objects.len()).map(object).find(|o| o.path_hash == NUMBER).unwrap();
+        let BinValue::Fixed(KIND_U32, v) = &o.fields[0].value else { panic!("{o:?}") };
+        u32::from_le_bytes(v[..].try_into().unwrap())
+    }
+
+    /// The stock BIN of mod `m`, as a lock names it.
+    pub(super) fn bin_lock<'c>(&self, m: &str, c: &'c ModConditions) -> &'c StockLock {
+        let of = |l: &&StockLock| l.wad == norm_path(wad_of(m)) && l.path_hash == wad::path_hash(&bin_path(m));
+        c.locks.iter().find(of).unwrap()
+    }
+
     /// [`Stage::shown`] for the three files that need a slot.
     fn large(&self, m: &str) -> Option<Vec<String>> {
         let bin = self.read(wad_of(m), wad::path_hash(&bin_path(m)))?;
-        let pb = crate::formats::propbin::PropBin::parse(&bin).unwrap();
+        let pb = PropBin::parse(&bin).unwrap();
         let mut found = Vec::new();
         for i in 0..3 {
             // The STRING field of object `i` (see `bin_with_refs`).
@@ -127,7 +178,7 @@ impl Stage {
         Some(found)
     }
 
-    fn all_shown(&self, mods: &[&str]) -> bool {
+    pub(super) fn all_shown(&self, mods: &[&str]) -> bool {
         mods.iter().all(|m| self.shown(m).is_some())
     }
 }
@@ -610,6 +661,43 @@ impl Applied {
         }
     }
 
+    /// With one slot of 1.5 MB and one of 400 KB in its containers. Mods "a" and "b" each have a texture that
+    /// takes the large one, or at a quarter of its size the small one (quality step 6), mod "u" one without
+    /// compression that takes the small one once it is compressed (step 1).
+    pub(crate) fn with_textures(name: &str) -> Applied {
+        let mods = ["a", "b", "u"];
+        let picture = |m: &str| texture(m, 0).replace(".dds", ".tex");
+        let mut stock: Files = Vec::new();
+        for (i, m) in mods.iter().enumerate() {
+            stock.push((picture(m), 3, noise(b"TEX\0", 600, 40 + i as u32)));
+            stock.push((bin_path(m), 3, bin_with_refs(&[&picture(m)], true)));
+        }
+        let slot = |n: &str, len, seed| (format!("assets/old/{n}.dds"), 3, noise(b"DDS ", len, seed));
+        let files = vec![slot("large", 1_500_000, 1), slot("small", 400_000, 2)];
+        let ui = MODS[0].1;
+        let stage = Stage::with(name, vec![(ui, stock)], &[("old.wad.client".to_string(), files)]);
+        for m in ["a", "b"] {
+            stage.pack(m, None, &[(ui, picture(m), tiny_tex(1024, 1024))]);
+        }
+        let mut plain = b"TEX\0".to_vec();
+        plain.extend_from_slice(&[0, 2, 0, 2, 1, 20, 0, 0]);
+        plain.extend((0..512 * 512 * 4).map(|i| (i / 4096 * 40) as u8));
+        stage.pack("u", None, &[(ui, picture("u"), plain)]);
+        stage.apply(&["a"]).unwrap();
+        Applied {
+            catalog: stage.cat.clone(),
+            game: stage.fk.game.clone(),
+            state_dir: stage.fk.state.clone(),
+            archive: stage.mod_path("a"),
+            stage,
+        }
+    }
+
+    /// The quality step mod `m` was applied at.
+    pub(crate) fn step(&self, m: &str) -> u8 {
+        self.stage.record(m).reduction
+    }
+
     pub(crate) fn repair(&self) {
         repair(&self.stage, false);
     }
@@ -619,7 +707,7 @@ impl Applied {
         self.shows("a")
     }
 
-    /// Whether the game shows mod `m` ("a" to "d"), all of it.
+    /// Whether the game shows mod `m` (of [`MODS`]), all of it.
     pub(crate) fn shows(&self, m: &str) -> bool {
         self.stage.shown(m).is_some()
     }
@@ -636,6 +724,16 @@ impl Applied {
             files.extend((0..3).map(|i| (wad_rel, texture("a", i), noise(b"DDS ", SIZES[i] - 100, 5000 + i as u32))));
         }
         self.stage.pack(name, None, &files)
+    }
+
+    /// A mod that changes the number in the BIN of mod "m" to `value`.
+    pub(crate) fn edit(&self, name: &str, value: u32) {
+        self.stage.pack_edit(name, "m", value);
+    }
+
+    /// The number in the BIN of mod "m": 5 without mods.
+    pub(crate) fn number(&self) -> u32 {
+        self.stage.number("m")
     }
 
     /// Whether the small picture of mod "a" is the one of a [`Applied::rival`].

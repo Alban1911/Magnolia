@@ -5,7 +5,7 @@ use super::env::{StackEnv, StackRules};
 use super::open::{OpenMod, OpenPart, PlannedMod};
 use super::pool::{is_size_refusal, mount_mask, PoolLayout, PoolPart, PoolRules, PoolSolver, Shortage, SizeRefusal};
 use super::view::{PoolCont, PoolView};
-use super::{ModConditions, ModDescriptor, SolvedModPlan, SolvedPart, StackSolution};
+use super::{ModConditions, SolvedModPlan, SolvedPart, StackSolution};
 use crate::apply::shaders::NOT_SEARCHED;
 use crate::apply::state::{wads_with_patched_slots, PlannedPart};
 use crate::files::norm_path;
@@ -174,17 +174,6 @@ fn no_room(
     anyhow!(SizeRefusal(msg))
 }
 
-fn descriptor(c: &ModConditions) -> ModDescriptor {
-    ModDescriptor {
-        id: c.mod_id.clone(),
-        name: c.mod_name.clone(),
-        mod_path: c.mod_path.clone(),
-        skin_id: c.skin_id,
-        reduction: c.reduction,
-        without: c.without.clone(),
-    }
-}
-
 /// The quick checks of a stack: no stock entry written twice, custom shaders fit unused TFT shader
 /// hosts, and containers have a slot for every file by size. The full answer is [`solve_and`]'s, which
 /// plans for real.
@@ -241,7 +230,7 @@ pub(crate) fn solve_and<R>(
     // Conflicts and stacks without room are refused before any archive is read.
     check_sizes(conditions, env)?;
     let mods = ordered(conditions)?;
-    let open: Vec<OpenMod> = mods.par_iter().map(|c| env.open(&descriptor(c))).collect::<Result<_>>()?;
+    let open: Vec<OpenMod> = mods.par_iter().map(|c| env.open(&c.descriptor())).collect::<Result<_>>()?;
     let planners: Vec<Vec<OpenPart>> = open.par_iter().map(|o| o.planners(env)).collect::<Result<_>>()?;
     solve_opened(&Opened::all(mods, &open, &planners), env, then)
 }
@@ -254,7 +243,7 @@ pub(crate) fn solve_on_top<R>(
     env: &StackEnv,
     then: impl FnOnce(StackSolution, &[PlannedMod]) -> Result<R>,
 ) -> Result<R> {
-    let open: Vec<OpenMod> = stock.par_iter().map(|c| OpenMod::open(&descriptor(c), env)).collect::<Result<_>>()?;
+    let open: Vec<OpenMod> = stock.par_iter().map(|c| OpenMod::open(&c.descriptor(), env)).collect::<Result<_>>()?;
     let planners: Vec<Vec<OpenPart>> = open.par_iter().map(|o| o.planners(env)).collect::<Result<_>>()?;
     let here: Vec<ModConditions> =
         open.iter().zip(&planners).map(|(o, p)| o.conditions(p, env)).collect::<Result<_>>()?;
@@ -371,15 +360,19 @@ impl<'p> Proof<'_, 'p> {
             }
         }
         let mod_shaders = solve_stack_shaders(self.mods, self.env, self.written, &shadowed)?;
-        let shaders = |part: usize| mod_shaders[self.at[part].0].clone();
+        // The view of a part with the slots `slots`.
+        let view = |part: usize, slots: Vec<(usize, usize, Option<u64>)>| {
+            let (m, p) = self.at[part];
+            PoolView::new(conts.clone(), slots)
+                .with_shaders(mod_shaders[m].clone())
+                .with_levels(self.mods[m].parts[p].requirements.levels.as_ref())
+        };
         let n = self.parts.len();
         let own: Vec<Option<Result<PlannedPart<'p>>>> = (0..n)
             .into_par_iter()
             .map(|i| {
-                layout.slots[i].iter().all(Option::is_some).then(|| {
-                    let view = PoolView::new(conts.clone(), self.reserved(layout, i)).with_shaders(shaders(i));
-                    self.planner(i).planner.plan(&view)
-                })
+                let whole = layout.slots[i].iter().all(Option::is_some);
+                whole.then(|| self.planner(i).planner.plan(&view(i, self.reserved(layout, i))))
             })
             .collect();
         // Slots nobody took: those no file was given, and those a finished part did not need.
@@ -410,7 +403,7 @@ impl<'p> Proof<'_, 'p> {
             let mine = self.reserved(layout, i);
             let may = |c: usize| self.parts[i].mounts & (1 << layout.mounts[c].0) != 0;
             let extra = free.iter().copied().filter(|&(c, _)| may(c)).map(|(c, s)| (c, s, None));
-            let mut view = PoolView::new(conts.clone(), mine.iter().copied().chain(extra)).with_shaders(shaders(i));
+            let mut view = view(i, mine.iter().copied().chain(extra).collect());
             let items = self.parts[i].items.iter().zip(&layout.slots[i]);
             view.to_split = items.filter(|(_, s)| s.is_none()).map(|(it, _)| it.key).collect();
             let p = self.planner(i).planner.plan(&view).map_err(|e| self.failed(i, e))?;

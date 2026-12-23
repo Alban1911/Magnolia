@@ -4,20 +4,33 @@ const SUN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const MOON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
 const WARN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
 const GEAR_SVG = document.querySelector('#settingsBtn svg').outerHTML;
+const BACK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>';
 const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
 
 let state = null;
 let activeFilter = 'all';
+let activeChampion = null; // the one chosen in Champion Skin ('': the mods without a champion)
+let championsScroll = 0; // where the list of champions was left
 let localProblems = []; // { text, details } of what this page asked for
 let localImporting = false;
 let localPicking = false;
 let deleteTarget = null;
 let checkingContainers = false; // asked for in the settings
 let renderedGridKey = '';
-const rendered = {}; // what `banners` and `messages` show
+const rendered = {}; // what `banners`, `messages` and `championGroup` show
 const dismissed = new Set(); // texts the user dismissed
+let updating = false; // the new version is being downloaded
+let updateLater = ''; // the version the user does not want now
 const pendingToggles = new Map(); // modId -> { enabled, seq }
 let toggleSeq = 0;
+
+// Errors of this page go into the log: a few, they may repeat.
+let errorsLeft = 5;
+function logError(text) {
+  if (errorsLeft-- > 0) api('POST', '/api/page-error', { text: String(text) }).catch(() => {});
+}
+window.addEventListener('error', (e) => logError(`${e.message} (${e.filename}:${e.lineno})`));
+window.addEventListener('unhandledrejection', (e) => logError(e.reason?.stack || e.reason));
 
 // What the window calls (window.rs).
 window.magnolia = {};
@@ -44,17 +57,17 @@ if (window.ipc) {
   ask('ready');
 }
 
-// Theme: light unless the dark one was chosen.
+// Theme: the page comes with the one chosen.
 function showTheme(dark) {
   document.documentElement.classList.toggle('dark', dark);
   document.getElementById('themeBtn').innerHTML = dark ? SUN_SVG : MOON_SVG;
 }
 document.getElementById('themeBtn').onclick = () => {
   const dark = !document.documentElement.classList.contains('dark');
-  localStorage.setItem('magnolia-theme', dark ? 'dark' : 'light');
   showTheme(dark);
+  ask('/api/look', { dark }).catch(e => fail(e.message));
 };
-showTheme(localStorage.getItem('magnolia-theme') === 'dark');
+showTheme(document.documentElement.classList.contains('dark'));
 
 function fmtMb(bytes) {
   return (bytes / 1048576).toFixed(1) + ' MB';
@@ -62,6 +75,14 @@ function fmtMb(bytes) {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+// The champions whose name is not just their key with a capital letter.
+const CHAMPION_NAMES = {
+  aurelionsol: 'Aurelion Sol', belveth: "Bel'Veth", chogath: "Cho'Gath", drmundo: 'Dr. Mundo', jarvaniv: 'Jarvan IV',
+  kaisa: "Kai'Sa", khazix: "Kha'Zix", kogmaw: "Kog'Maw", ksante: "K'Sante", leblanc: 'LeBlanc', leesin: 'Lee Sin',
+  masteryi: 'Master Yi', missfortune: 'Miss Fortune', monkeyking: 'Wukong', nunu: 'Nunu & Willump', reksai: "Rek'Sai",
+  renata: 'Renata Glasc', tahmkench: 'Tahm Kench', twistedfate: 'Twisted Fate', velkoz: "Vel'Koz", xinzhao: 'Xin Zhao',
+};
+const championName = (c) => (c ? CHAMPION_NAMES[c.toLowerCase()] || c[0].toUpperCase() + c.slice(1) : 'Other');
 const categories = () => state?.categories || [];
 const catLabel = (cat) => categories().find(c => c.key === cat)?.label || '';
 const categoryOptions = (chosen) => categories()
@@ -202,12 +223,36 @@ window.addEventListener('mouseup', (e) => {
 function render() {
   if (!state) return;
   const mods = state.mods || [];
+  renderPatcher(mods);
+  renderBanners();
+  renderMessages();
+  // Only an import covers the page: the mods in the game are changed in the background.
+  document.getElementById('busyOverlay').classList.toggle('open', localImporting);
+  blockBehind();
+
+  const filterGroup = document.getElementById('filterGroup');
+  if (!filterGroup.children.length) {
+    filterGroup.innerHTML = [{ key: 'all', label: 'All' }, ...categories()]
+      .map(c => `<button class="filter-btn${c.key === activeFilter ? ' active' : ''}" data-cat="${esc(c.key)}">${esc(c.label)}</button>`).join('');
+  }
+
+  const inCategory = activeFilter === 'all' ? mods : mods.filter(m => m.category === activeFilter);
+  const champions = activeFilter === 'skin' ? byChampion(inCategory) : new Map();
+  if (!champions.has(activeChampion)) activeChampion = null;
+  renderChampionBar(champions);
+  const shown = champions.get(activeChampion) || inCategory;
+  document.getElementById('countText').textContent =
+    (state.patcher_active && state.settings.stop_on_close ? 'Keep Magnolia open while you play · ' : '')
+    + `${shown.filter(m => m.enabled).length} of ${shown.length} enabled`;
+  renderContent(shown, champions);
+}
+
+// The button that starts and stops the patcher and tells what it does, and the one that disables all mods.
+function renderPatcher(mods) {
   const totalEnabled = mods.filter(m => m.enabled).length;
   const activeCount = state.active_count || 0;
   const patcherOn = !!state.patcher_active;
   const jobRunning = !!state.job?.running;
-
-  // Single color-coded Start / Stop / Syncing Patcher button
   const patcherBtn = document.getElementById('patcherBtn');
   const patcherIcon = document.getElementById('patcherIconWrap');
   const patcherText = document.getElementById('patcherBtnText');
@@ -230,12 +275,21 @@ function render() {
     patcherBtn.title = 'Start live patcher and apply enabled mods';
   }
 
-  // Disable all button in toolbar
   const disableAllBtn = document.getElementById('disableAllBtn');
   disableAllBtn.style.display = totalEnabled > 0 ? 'inline-flex' : 'none';
   disableAllBtn.disabled = localImporting || (patcherOn && state.league_running);
+}
 
-  // Banners
+// Write what the element `id` shows, when it changes.
+function put(id, parts) {
+  const html = parts.join('');
+  if (html === (rendered[id] || '')) return;
+  rendered[id] = html;
+  document.getElementById(id).innerHTML = html;
+}
+
+// What stays until it is no longer so.
+function renderBanners() {
   const banners = [];
   // Applied mods that are not safe in a game mode the user does not play: always shown while
   // they are applied (not dismissible).
@@ -248,6 +302,19 @@ function render() {
   if (state.state_error) {
     banners.push(`<div class="banner banner-error"><span>${esc(state.state_error)}</span></div>`);
   }
+  const update = state.update;
+  if (update && update.version !== updateLater) {
+    const buttons = update.can_install
+      ? `<button class="btn btn-ghost btn-xs" data-release>What's new</button><button class="btn btn-primary btn-xs" data-update ${updating || state.league_running ? 'disabled' : ''} title="${state.league_running ? 'Close the match first' : 'Magnolia closes, installs it and opens again'}">${updating ? `${SPIN_SVG}Downloading…` : 'Update'}</button>`
+      : '<button class="btn btn-primary btn-xs" data-release>Download page</button>';
+    banners.push(`<div class="banner banner-update"><span><strong>Magnolia ${esc(update.version)}</strong> is out.</span><div>${buttons}<button class="btn btn-ghost btn-xs" data-later ${updating ? 'disabled' : ''}>Later</button></div></div>`);
+  }
+  put('banners', banners);
+}
+
+// What the user can dismiss: problems, and what the last job has to say.
+function renderMessages() {
+  const jobRunning = !!state.job?.running;
   // What was dismissed is said again when it happens again.
   if (jobRunning) for (const text of dismissed) if (text !== state.patch_notice) dismissed.delete(text);
   const messages = [];
@@ -264,34 +331,47 @@ function render() {
     const more = said.length > 4 ? `<p>… and ${said.length - 4} more</p>` : '';
     messages.push(`<div class="banner banner-warn"><div>${items}${more}</div><button class="btn btn-ghost btn-xs" onclick="dismiss('notes')">Dismiss</button></div>`);
   }
-  for (const [id, parts] of [['banners', banners], ['messages', messages]]) {
-    const html = parts.join('');
-    if (html !== (rendered[id] || '')) {
-      rendered[id] = html;
-      document.getElementById(id).innerHTML = html;
-    }
-  }
-
+  put('messages', messages);
   if (checkingContainers && !jobRunning) {
     checkingContainers = false;
     if (!problems.length) toast(`Checked: ${state.catalog?.note || 'done.'}`);
   }
+}
 
-  // Only an import covers the page: the mods in the game are changed in the background.
-  document.getElementById('busyOverlay').classList.toggle('open', localImporting);
-  blockBehind();
-
-  const filterGroup = document.getElementById('filterGroup');
-  if (!filterGroup.children.length) {
-    filterGroup.innerHTML = [{ key: 'all', label: 'All' }, ...categories()]
-      .map(c => `<button class="filter-btn${c.key === activeFilter ? ' active' : ''}" data-cat="${esc(c.key)}">${esc(c.label)}</button>`).join('');
+// The mods by champion, in the order of their names; those without one last.
+function byChampion(mods) {
+  const champions = new Map();
+  const order = (a, b) => !a.champion - !b.champion || championName(a.champion).localeCompare(championName(b.champion));
+  for (const m of [...mods].sort(order)) {
+    const c = m.champion || '';
+    if (!champions.has(c)) champions.set(c, []);
+    champions.get(c).push(m);
   }
+  return champions;
+}
 
-  // Filter & counts
-  const filtered = activeFilter === 'all' ? mods : mods.filter(m => m.category === activeFilter);
-  document.getElementById('countText').textContent =
-    `${filtered.filter(m => m.enabled).length} of ${filtered.length} enabled`;
+// The skins are grouped by champion: a click on a champion shows its mods. Or they are all shown, with a
+// filter for each champion.
+const isGrouped = (champions) => champions.size > 1;
+const asList = () => !!state.settings.look?.skin_list;
 
+function renderChampionBar(champions) {
+  const layoutGroup = document.getElementById('layoutGroup');
+  layoutGroup.hidden = !isGrouped(champions);
+  for (const b of layoutGroup.children) {
+    b.classList.toggle('active', (b.dataset.layout === 'list') === asList());
+    b.setAttribute('aria-pressed', String((b.dataset.layout === 'list') === asList()));
+  }
+  const championGroup = document.getElementById('championGroup');
+  championGroup.hidden = !isGrouped(champions) || !asList();
+  const championButtons = '<button class="filter-btn">All champions</button>'
+    + [...champions.keys()].map(c => `<button class="filter-btn" data-champion="${esc(c)}">${esc(championName(c))}</button>`).join('');
+  put('championGroup', [championButtons]);
+  for (const b of championGroup.children) b.classList.toggle('active', (b.dataset.champion ?? null) === activeChampion);
+}
+
+// The champions, or the cards of the mods `shown`.
+function renderContent(shown, champions) {
   // Written again only when it changes: a button pressed meanwhile stays the same button.
   const content = document.getElementById('content');
   const show = (key, html) => {
@@ -300,7 +380,7 @@ function render() {
     content.innerHTML = html();
     return true;
   };
-  if (mods.length === 0) {
+  if (!state.mods?.length) {
     show('no mods', () => `
       <div class="empty">
         <h3>No mods yet</h3>
@@ -309,7 +389,7 @@ function render() {
       </div>`);
     return;
   }
-  if (filtered.length === 0) {
+  if (shown.length === 0) {
     show(`none in ${activeFilter}`, () => `
       <div class="empty">
         <h3>No mods in ${esc(catLabel(activeFilter))}</h3>
@@ -318,25 +398,36 @@ function render() {
     return;
   }
 
+  if (isGrouped(champions) && !asList() && activeChampion === null) {
+    const tiles = [...champions].map(([c, itsMods]) => renderChampion(c, itsMods)).join('');
+    show(tiles, () => `<div class="champions">${tiles}</div>`);
+    return;
+  }
+
   // The same cards as before are changed in place, which keeps the switches moving smoothly.
-  const gridKey = JSON.stringify(filtered.map(m => [m.id, !!m.has_thumb, m.name, m.category]));
-  if (!show(gridKey, () => `<div class="grid">${filtered.map(renderCard).join('')}</div>`)) {
-    for (const m of filtered) {
-      const card = content.querySelector(`.card[data-mod-id="${CSS.escape(m.id)}"]`);
-      if (!card) continue;
-      card.classList.toggle('enabled', !!m.enabled);
-      const sw = card.querySelector('.switch');
-      if (sw) sw.setAttribute('aria-checked', m.enabled ? 'true' : 'false');
-      const dot = card.querySelector('.live-dot');
-      if (dot) dot.style.display = m.applied ? '' : 'none';
-      // Rebuilt only when its content changes (keeps an open popover open).
-      const slot = card.querySelector('.card-warn-slot');
-      const badge = cardBadge(m);
-      if (slot && slot.badge !== badge) {
-        slot.badge = badge;
-        slot.innerHTML = badge;
-      }
-    }
+  const head = asList() || activeChampion === null ? ''
+    : `<div class="champion-head"><button class="btn btn-ghost btn-xs" data-back>${BACK_SVG}Back</button><h3>${esc(championName(activeChampion))}</h3></div>`;
+  const gridKey = head + JSON.stringify(shown.map(m => [m.id, !!m.has_thumb, m.name, m.category]));
+  if (!show(gridKey, () => `${head}<div class="grid">${shown.map(renderCard).join('')}</div>`)) {
+    shown.forEach(updateCard);
+  }
+}
+
+// Change the card of `m` in place.
+function updateCard(m) {
+  const card = document.querySelector(`.card[data-mod-id="${CSS.escape(m.id)}"]`);
+  if (!card) return;
+  card.classList.toggle('enabled', !!m.enabled);
+  const sw = card.querySelector('.switch');
+  if (sw) sw.setAttribute('aria-checked', m.enabled ? 'true' : 'false');
+  const dot = card.querySelector('.live-dot');
+  if (dot) dot.style.display = m.applied ? '' : 'none';
+  // Rebuilt only when its content changes (keeps an open popover open).
+  const slot = card.querySelector('.card-warn-slot');
+  const badge = cardBadge(m);
+  if (slot && slot.badge !== badge) {
+    slot.badge = badge;
+    slot.innerHTML = badge;
   }
 }
 
@@ -378,9 +469,22 @@ function modNotes(m) {
   return refused + [...(m.warnings || []), skipNotice(m), ...(m.notes || [])].filter(Boolean).map(w => `<li>${esc(w)}</li>`).join('');
 }
 
+function renderChampion(c, itsMods) {
+  const on = itsMods.filter(m => m.enabled).length;
+  const withPicture = itsMods.find(m => m.has_thumb);
+  const picture = c ? `/champion/${encodeURIComponent(c)}`
+    : withPicture && `/api/thumb/${encodeURIComponent(withPicture.id)}`;
+  return `
+    <button class="champion ${on ? 'enabled' : ''}" data-champion="${esc(c)}">
+      <span class="champion-face">${esc(championName(c).slice(0, 2))}${picture ? `<img src="${picture}" alt="" draggable="false" onerror="this.remove()" />` : ''}</span>
+      <span class="champion-name">${esc(championName(c))}</span>
+      <span class="champion-count">${itsMods.length} skin${itsMods.length === 1 ? '' : 's'}${on ? ` · <b>${on} on</b>` : ''}</span>
+    </button>`;
+}
+
 function renderCard(m) {
   const subParts = [];
-  if (m.champion) subParts.push(m.champion[0].toUpperCase() + m.champion.slice(1));
+  if (m.champion) subParts.push(championName(m.champion));
   if (m.author) subParts.push('by ' + m.author);
   else subParts.push(fmtMb(m.file_size));
 
@@ -412,6 +516,22 @@ function renderCard(m) {
     </div>`;
 }
 
+// A new version of Magnolia: its setup runs once the window is closed.
+document.getElementById('banners').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-release]')) api('POST', '/api/open-release').catch(e => fail(e.message));
+  if (e.target.closest('[data-later]')) {
+    updateLater = state.update.version;
+    render();
+  }
+  if (e.target.closest('[data-update]') && !updating) {
+    updating = true;
+    render();
+    const done = await act('/api/update');
+    updating = false;
+    render();
+    if (done) window.ipc?.postMessage('close');
+  }
+});
 window.dismiss = (which) => {
   const job = state?.job || {};
   const texts = which === 'problems'
@@ -547,8 +667,34 @@ document.getElementById('filterGroup').onclick = (e) => {
   const btn = e.target.closest('.filter-btn');
   if (!btn) return;
   activeFilter = btn.dataset.cat;
-  document.querySelectorAll('.filter-btn').forEach(b => b.classList.toggle('active', b === btn));
+  activeChampion = null;
+  document.querySelectorAll('#filterGroup .filter-btn').forEach(b => b.classList.toggle('active', b === btn));
   render();
+};
+document.getElementById('championGroup').onclick = (e) => {
+  const btn = e.target.closest('.filter-btn');
+  if (!btn) return;
+  activeChampion = btn.dataset.champion ?? null;
+  render();
+};
+document.getElementById('layoutGroup').onclick = (e) => {
+  const btn = e.target.closest('.filter-btn');
+  if (!btn) return;
+  const skin_list = btn.dataset.layout === 'list';
+  state.settings.look.skin_list = skin_list;
+  activeChampion = null;
+  render();
+  ask('/api/look', { skin_list }).catch(e => fail(e.message));
+};
+// Open a champion, or go back to all of them.
+document.getElementById('content').onclick = (e) => {
+  const tile = e.target.closest('[data-champion]');
+  if (!tile && !e.target.closest('[data-back]')) return;
+  const page = document.querySelector('.page');
+  if (tile) championsScroll = page.scrollTop;
+  activeChampion = tile ? tile.dataset.champion : null;
+  render();
+  page.scrollTop = tile ? 0 : championsScroll;
 };
 
 // Settings dialog
@@ -563,6 +709,7 @@ function openSettings() {
     ? modes.map(m => `<label><input type="checkbox" data-mode="${esc(m.key)}" ${m.played ? 'checked' : ''}/> ${esc(m.label)}</label>`).join('')
     : '<span class="hint">The install could not be read.</span>';
   document.getElementById('reduceTextures').checked = !!state.settings.allow_reduced_textures;
+  document.getElementById('stopOnClose').checked = !!state.settings.stop_on_close;
   document.getElementById('catalogRefresh').disabled = !!state.job?.running;
   openDialog('settingsOverlay');
 }
@@ -575,6 +722,7 @@ document.getElementById('browseGameDir').onclick = async () => {
     document.getElementById('settingsError').textContent = e.message;
   }
 };
+document.getElementById('openLog').onclick = () => api('POST', '/api/open-log').catch(() => {});
 // Re-check the container catalog against the install (progress shows in the patcher button).
 document.getElementById('catalogRefresh').onclick = async () => {
   if (!await act('/api/catalog/refresh', { deep: document.getElementById('catalogDeep').checked }, 'settingsError')) return;
@@ -586,7 +734,12 @@ document.getElementById('settingsSave').onclick = async (e) => {
   const button = e.currentTarget;
   const game_dir = document.getElementById('gameDirInput').value.trim();
   const locale = document.getElementById('localeInput').value.trim();
-  const body = { game_dir, locale, allow_reduced_textures: document.getElementById('reduceTextures').checked };
+  const body = {
+    game_dir,
+    locale,
+    allow_reduced_textures: document.getElementById('reduceTextures').checked,
+    stop_on_close: document.getElementById('stopOnClose').checked,
+  };
   const boxes = [...document.querySelectorAll('#modesList input[data-mode]')];
   if (boxes.length) body.played_modes = boxes.filter(b => b.checked).map(b => b.dataset.mode);
   button.disabled = true;

@@ -32,6 +32,9 @@ pub struct PartRequirements {
     pub label: String,
     /// Every payload that needs a container slot (none when everything fits in place).
     pub items: Vec<PoolItem>,
+    /// See `PlannedPart::levels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Vec<(u64, i32)>>,
     /// Custom shaders that need an unused TFT shader host in `ShaderCache.dx11.wad.client`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shader_needs: Vec<ShaderNeed>,
@@ -71,12 +74,18 @@ pub(crate) struct PlannedPart<'p> {
     pub(crate) tag: String,
     /// Every payload that needs a container slot, for the solver.
     pub(crate) items: Vec<PoolItem>,
+    /// The rewritten BINs that fit their stock slot, with the zstd level it takes (`None`: the part does not
+    /// tell). Whatever slots the other files get, each then takes about as much room.
+    pub(crate) levels: Option<Vec<(u64, i32)>>,
     /// Custom shaders that need an unused TFT shader host in `ShaderCache.dx11.wad.client`.
     pub(crate) shader_needs: Vec<ShaderNeed>,
     /// The slots used: planning with them again gives this very plan.
     pub(crate) directives: ApplyDirectives,
     /// Every stock entry written, with every other path stored in the same chunk.
     pub(crate) stock_writes: Vec<(String, u64)>,
+    /// The stored chunks among them, `(lowercase Game-relative WAD path, offset)`, that keep what the game has
+    /// there: stock BINs that only name the part's moved files by their new names.
+    pub(crate) follows: Vec<(String, u32)>,
     pub(crate) warnings: Vec<String>,
     /// See `ApplyOutcome::skipped`.
     pub(crate) skipped: Vec<String>,

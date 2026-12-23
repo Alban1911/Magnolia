@@ -4,40 +4,49 @@
 //! before a single file changes:
 //!
 //! 1. each mod alone: one that can't be installed is left out;
-//! 2. the mods together ([`Sync::settle`]): of two that change the same thing, the one turned on last
-//!    stays;
+//! 2. the mods together ([`together`]): two that change different things about the same files are
+//!    installed as one mod; of two that change the same thing, the one turned on last stays;
 //! 3. the mods that are in the game already stay where they are and the new ones go next to them; when
 //!    that does not work, the whole stack is planned again and applied from the stock files. What has no
 //!    room is left out, the newest first.
 //!
 //! A mod that was left out is turned off, with the reason; the others are in the game.
 
-use super::checks::{check_alone, checking, descriptor, max_reduction};
+use super::checks::{check_alone, checking, max_reduction};
 use super::library::LibraryMod;
-use super::messages::{cannot_install, does_not_fit, replaced, Plain, Problem, LEAGUE_RUNS};
-use super::notes::summarize_mod_warnings;
+use super::messages::{cannot_install, does_not_fit, Plain, Problem, LEAGUE_RUNS};
 use super::settings::{is_game_folder, UiSettings};
 use super::state::SharedApp;
 use crate::apply::state::{
-    applied_to_other_game_dir, game_patch_notice, game_repair_notice, is_league_running, load_state, mod_content_id,
-    pristine_index, read_active_mod_mounts, read_active_mods, read_applied_records, remove_mod, restore_all,
-    state_problem, stock_index, AppliedModEntry, Applier, ApplyOutcome,
+    applied_to_other_game_dir, game_patch_notice, game_repair_notice, is_league_running, load_state, pristine_index,
+    read_active_mod_mounts, read_active_mods, read_applied_records, read_mods_in_game, remove_mod, restore_all,
+    state_problem, stock_index, AppliedModEntry, Applier,
 };
 use crate::catalog::Catalog;
 use crate::files::norm_path;
 use crate::game::index::GameIndex;
 use crate::game::livecheck;
-use crate::planning::stack_solver::clash::{beside, Beside};
+use crate::log;
 use crate::planning::stack_solver::env::StackEnv;
 use crate::planning::stack_solver::open::PlannedMod;
 use crate::planning::stack_solver::pool::is_size_refusal;
-use crate::planning::stack_solver::reduce::{solve_least_reduced, Refusal};
+use crate::planning::stack_solver::reduce::{solve_least_reduced, Refusal, HARDLY_SEEN};
 use crate::planning::stack_solver::{
-    check_sizes, solve_and, solve_on_top, ModConditions, ModDescriptor, SolvedModPlan, StackSolution,
+    check_sizes, solve_and, solve_on_top, ModConditions, ModDescriptor, StackSolution,
 };
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+mod together;
+mod written;
+
+use together::Want;
+use written::{added, record_notes};
+
+/// How many quality-reduction steps lower a mod must have room at to plan all the mods again when others
+/// were turned off: that takes a while.
+const WORTH_PLANNING: u8 = HARDLY_SEEN + 1;
 
 /// What a sync has to tell the user.
 #[derive(Debug, Default)]
@@ -47,13 +56,6 @@ pub(super) struct Report {
     pub(super) notices: Vec<String>,
     /// System-wide notes (skipped restores, a catalog checked for another patch).
     pub(super) warnings: Vec<String>,
-}
-
-/// A mod of the stack and what it needs on the install without any mod.
-#[derive(Clone)]
-struct Want {
-    m: LibraryMod,
-    c: ModConditions,
 }
 
 /// A mod that could not be written: `(library id, why)`.
@@ -112,7 +114,7 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
     // applied to first (two installs are never mixed), then apply everything to the new one.
     if let Some(note) = applied_to_other_game_dir(&app.state_dir, &game_dir) {
         step("League folder changed: restoring the previous folder…");
-        eprintln!("[UI  ] {note}");
+        log::warn(note);
         restore(report)?;
     }
     let mut index = pristine_index(&game_dir, &app.state_dir)?;
@@ -123,7 +125,7 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
         game_patch_notice(&app.state_dir, index.fingerprint()).or_else(|| game_repair_notice(&app.state_dir))
     {
         step("Game files changed: restoring stock files…");
-        eprintln!("[UI  ] {note}");
+        log::warn(note);
         restore(report)?;
         // The index read stock content through the backups the restore just dropped.
         index = pristine_index(&game_dir, &app.state_dir)?;
@@ -131,6 +133,10 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
 
     let catalog = app.catalog();
     let on: Vec<LibraryMod> = app.mods.lock().unwrap().iter().filter(|m| m.enabled).cloned().collect();
+    if !on.is_empty() {
+        let names: Vec<&str> = on.iter().map(|m| m.name.as_str()).collect();
+        log::info(format!("mods turned on: {}", names.join(", ")));
+    }
     let before = active_paths(app);
     let env = StackEnv::new(&index, &catalog, &settings.locale).keeping_open();
     let sync = Sync { app, settings: &settings, game_dir: &game_dir, catalog: &catalog, env, before };
@@ -138,7 +144,7 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
     let mut mods: Vec<Want> = Vec::new();
     for m in &on {
         match check_alone(app, m, &settings, &sync.env, true) {
-            Ok(c) => mods.push(Want { m: m.clone(), c }),
+            Ok(c) => mods.push(Want { m: m.clone(), under: Vec::new(), c }),
             Err(e) => push_problem(report, cannot_install(&m.name, &e, settings.allow_reduced_textures)),
         }
     }
@@ -154,8 +160,9 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
                     );
                 }
                 mods.retain(|w| !failed.iter().any(|f| f.0 == w.m.id));
-                // A mod that made way for one that is not there after all.
-                if !failed.is_empty() && !off.is_empty() {
+                // A mod that made way for one that is not there after all, or was to be installed with it.
+                let had_others = |w: &Want| !w.under.is_empty() && failed.iter().any(|f| f.0 == w.m.id);
+                if !failed.is_empty() && (!off.is_empty() || stack.iter().any(had_others)) {
                     continue;
                 }
                 report.notices.extend(off);
@@ -211,7 +218,7 @@ fn push_problem(report: &mut Report, p: Problem) {
 }
 
 fn active_paths(app: &SharedApp) -> HashSet<String> {
-    read_active_mods(&app.state_dir).iter().map(|a| norm_path(&a.mod_path)).collect()
+    read_mods_in_game(&app.state_dir).iter().map(|a| norm_path(&a.mod_path)).collect()
 }
 
 /// League started meanwhile: the switches show what is really in the game.
@@ -242,46 +249,9 @@ fn disable(app: &SharedApp, which: impl Fn(&LibraryMod) -> bool) {
     }
 }
 
-/// The order mods were turned on in (older libraries: imported).
-fn turned_on(m: &LibraryMod) -> (u64, u64) {
-    (m.enabled_at, m.added_at)
-}
-
 impl Sync<'_> {
     fn step(&self, s: String) {
         self.app.job.lock().unwrap().step = s;
-    }
-
-    /// Which of `mods` go together, and how: of two that change the same thing the one turned on last
-    /// stays, unless it is only a few pictures, which the older one then goes without. Also what to tell
-    /// about those that make way.
-    fn settle(&self, mods: &[Want]) -> (Vec<Want>, Vec<String>) {
-        let mut newest: Vec<&Want> = mods.iter().collect();
-        newest.sort_by_key(|w| std::cmp::Reverse(turned_on(&w.m)));
-        let mut kept: Vec<Want> = Vec::new();
-        let mut off: Vec<String> = Vec::new();
-        for w in newest {
-            let newer: Vec<&ModConditions> = kept.iter().map(|k| &k.c).collect();
-            let mut how = beside(&w.c, &newer);
-            if let Beside::Without { files, with, lock } = &how {
-                checking(self.app, &w.m, w.c.reduction);
-                match self.app.get_or_extract_conditions(&w.m, w.c.reduction, files, &self.settings.locale, &self.env) {
-                    Ok(c) if beside(&c, &newer) == Beside::Whole => {
-                        kept.push(Want { m: w.m.clone(), c });
-                        continue;
-                    }
-                    _ => how = Beside::Not { with: *with, lock: lock.clone() },
-                }
-            }
-            match how {
-                Beside::Not { with, lock } => {
-                    let theirs = kept[with].c.locks.iter().find(|l| l.wad == lock.wad && l.path_hash == lock.path_hash);
-                    off.push(replaced(&w.m, &kept[with].m, [&lock.label, theirs.map_or("", |l| &l.label)]));
-                }
-                _ => kept.push(w.clone()),
-            }
-        }
-        (kept, off)
     }
 
     /// Bring the game to exactly `stack`. The mods that could not be written are returned; everything
@@ -291,26 +261,45 @@ impl Sync<'_> {
         let records = read_applied_records(&self.app.state_dir);
         let record = |w: &Want| {
             records.get(&norm_path(&w.m.mod_path)).filter(|r| {
-                r.is_current(w.m.skin_id, &self.settings.locale, &mod_content_id(Path::new(&w.m.mod_path)))
+                r.is_current(w.c.skin_id, &self.settings.locale, &w.c.descriptor().content_id())
                     && r.without == w.c.without
+                    && r.under == w.c.under
             })
         };
         let (stay, add): (Vec<&Want>, Vec<&Want>) = stack.iter().partition(|w| record(w).is_some());
         let stays = |a: &&AppliedModEntry| stay.iter().any(|w| norm_path(&w.m.mod_path) == norm_path(&a.mod_path));
         let gone: Vec<AppliedModEntry> = active.iter().filter(|a| !stays(a)).cloned().collect();
-        // With mods gone or the setting off, a mod of lowered quality is planned again.
-        let lowered = stay.iter().any(|w| record(w).is_some_and(|r| r.reduction > 0))
-            && !(self.settings.allow_reduced_textures && gone.is_empty());
-        if !lowered && (add.is_empty() || !stay.is_empty()) && self.remove(&gone, report).map_err(Stop::Failed)? {
+        // A mod of lowered quality is planned again with the setting off, or when mods are gone and it would
+        // look much better.
+        let step = |w: &Want| record(w).map_or(w.c.reduction, |r| r.reduction);
+        let again = match self.settings.allow_reduced_textures {
+            true => !gone.is_empty() && self.could_look_better(&stack.iter().map(|w| (w, step(w))).collect::<Vec<_>>()),
+            false => stay.iter().any(|w| step(w) > 0),
+        };
+        if !again && (add.is_empty() || !stay.is_empty()) && self.remove(&gone, report).map_err(Stop::Failed)? {
             if add.is_empty() {
                 return Ok(Vec::new());
             }
             match self.add(&add) {
                 Ok(failed) => return Ok(failed),
-                Err(e) => eprintln!("[UI  ] not next to the applied mods ({e:#}): planning the whole stack"),
+                Err(e) => log::info(format!("not next to the mods in the game ({e:#}): planning all of them again")),
             }
         }
         self.apply_all(stack, report)
+    }
+
+    /// Whether one of the mods `stack`, given with the quality-reduction step of each, has room at a step so
+    /// much lower ([`WORTH_PLANNING`]) that everything is worth planning again.
+    fn could_look_better(&self, stack: &[(&Want, u8)]) -> bool {
+        let fits_better = |i: usize| -> Result<()> {
+            let at = |(k, (w, step)): (usize, &(&Want, u8))| {
+                let reduction = if k == i { step - WORTH_PLANNING } else { *step };
+                self.at(&ModDescriptor { reduction, ..w.c.descriptor() })
+            };
+            check_sizes(&stack.iter().enumerate().map(at).collect::<Result<Vec<_>>>()?, &self.env)
+        };
+        // None goes below the step it needs alone.
+        (0..stack.len()).any(|i| stack[i].1 >= stack[i].0.c.reduction + WORTH_PLANNING && fits_better(i).is_ok())
     }
 
     /// Remove the mods `gone`, leaving the others where they are. `false`: that is not possible (a
@@ -342,7 +331,7 @@ impl Sync<'_> {
             &mounts,
         );
         if !problems.is_empty() {
-            eprintln!("[UI  ] a restored file or a setting affects the mods: {}", problems.join("; "));
+            log::info(format!("all mods are planned again: {}", problems.join("; ")));
         }
         Ok(problems.is_empty())
     }
@@ -362,18 +351,21 @@ impl Sync<'_> {
             &self.app.state_dir.join("cache"),
         )?;
         let conditions: Vec<ModConditions> = add.iter().map(|w| w.c.clone()).collect();
+        // Their sizes tell at once when there is no room for them.
+        check_sizes(&conditions, &env)?;
         solve_on_top(&conditions, &env, |solution, planned| self.write(&index, &solution, planned))
     }
 
     /// Plan the whole stack together, with as little quality reduction as the setting allows and it
     /// needs, then apply it from the stock files.
     fn apply_all(&self, stack: &[Want], report: &mut Report) -> std::result::Result<Vec<Failed>, Stop> {
-        let mods: Vec<ModDescriptor> = stack.iter().map(|w| descriptor(&w.m, 0, &w.c.without)).collect();
+        // Each at the lowest step it can be installed with alone.
+        let mods: Vec<ModDescriptor> = stack.iter().map(|w| w.c.descriptor()).collect();
         let mut failed: Option<anyhow::Error> = None;
         let applied = solve_least_reduced(
             &mods,
             max_reduction(self.settings),
-            |d| self.at(&stack.iter().find(|w| w.m.id == d.id).expect("one of them").m, d.reduction, &d.without),
+            |d| self.at(d),
             |conditions| check_sizes(conditions, &self.env),
             |conditions| {
                 self.step("Planning…".into());
@@ -402,9 +394,9 @@ impl Sync<'_> {
         }
     }
 
-    fn at(&self, m: &LibraryMod, reduction: u8, without: &[u64]) -> Result<ModConditions> {
-        checking(self.app, m, reduction);
-        self.app.get_or_extract_conditions(m, reduction, without, &self.settings.locale, &self.env)
+    fn at(&self, d: &ModDescriptor) -> Result<ModConditions> {
+        checking(self.app, d);
+        self.app.get_or_extract_conditions(d, &self.settings.locale, &self.env)
     }
 
     /// Write the mods as they were planned. A mod that fails is rolled back; the others have their own
@@ -418,75 +410,13 @@ impl Sync<'_> {
                 n => format!("Adding {} ({}/{n})…", plan.mod_name, i + 1),
             });
             match applier.apply_mod(index, m) {
-                Ok(outcome) => record_notes(self.app, plan, &outcome, m.open.desc.without.len()),
+                Ok(outcome) => {
+                    log::info(added(&plan.mod_name, &outcome, &m.open.desc));
+                    record_notes(self.app, plan, &outcome, &m.open.desc);
+                }
                 Err(e) => failed.push((plan.mod_id.clone(), e)),
             }
         }
         Ok(failed)
     }
-
-    /// Which mods of a refused stack to leave out: the one the refusal is about; else, for size, those
-    /// that find no room after the others (first those in the game already, then in the order they were
-    /// turned on); else the newest.
-    fn without_room(&self, stack: &[Want], refusal: &Refusal) -> Vec<usize> {
-        if let Some(i) = refusal.culprit {
-            return vec![i];
-        }
-        let mut order: Vec<usize> = (0..stack.len()).collect();
-        order.sort_by_key(|&i| (!self.before.contains(&norm_path(&stack[i].m.mod_path)), turned_on(&stack[i].m)));
-        if is_size_refusal(&refusal.error) {
-            let mut fit: Vec<&Want> = Vec::new();
-            let mut out: Vec<usize> = Vec::new();
-            for &i in &order {
-                fit.push(&stack[i]);
-                if !self.fits(&fit) {
-                    fit.pop();
-                    out.push(i);
-                }
-            }
-            if !out.is_empty() {
-                return out;
-            }
-        }
-        order.pop().into_iter().collect()
-    }
-
-    /// Whether the files of `stack` have room by size, at the lowest quality allowed.
-    fn fits(&self, stack: &[&Want]) -> bool {
-        let as_is: Vec<ModConditions> = stack.iter().map(|w| w.c.clone()).collect();
-        if check_sizes(&as_is, &self.env).is_ok() {
-            return true;
-        }
-        let max = max_reduction(self.settings);
-        let smallest: Option<Vec<ModConditions>> =
-            (max > 0).then(|| stack.iter().map(|w| self.at(&w.m, max, &w.c.without).ok()).collect()).flatten();
-        smallest.is_some_and(|c| check_sizes(&c, &self.env).is_ok())
-    }
-}
-
-/// Keep what applying a mod noted: on its card, and in the mode banner.
-fn record_notes(app: &SharedApp, plan: &SolvedModPlan, outcome: &ApplyOutcome, without: usize) {
-    let key = norm_path(&plan.mod_path);
-    let mode_ws: Vec<String> = outcome
-        .warnings
-        .iter()
-        .filter(|w| livecheck::is_mode_warning(w))
-        .map(|w| format!("{}: {w}", plan.mod_name))
-        .collect();
-    app.update_mode_warnings(|m| {
-        if mode_ws.is_empty() {
-            m.remove(&key);
-        } else {
-            m.insert(key.clone(), mode_ws);
-        }
-    });
-    let mut notes = summarize_mod_warnings(&outcome.warnings);
-    match without {
-        0 => {}
-        1 => notes.minor.push("1 picture comes from a newer mod that changes it too.".to_string()),
-        n => notes.minor.push(format!("{n} pictures come from newer mods that change them too.")),
-    }
-    app.update_mod_notes(|m| {
-        m.insert(key, notes);
-    });
 }

@@ -321,13 +321,40 @@ fn case_duplicates_dedupe_or_refuse() {
     let _ = std::fs::remove_file(&p);
     let e = format!("{e:#}");
     assert!(e.contains("ASSETS/X/A.dds") && e.contains("assets/x/a.dds"), "{e}");
-    // A loose file and an embedded WAD entry for the same path, different bytes: refused too.
-    let wad = build_wad(3, 4, &[(xxh64(b"assets/x/a.dds", 0), 0, b.clone(), b.len())]);
-    let mixed = fantome(&[("WAD/zed.wad.client/assets/x/a.dds", &a), ("WAD/zed.wad.client", &wad)]);
-    let p = temp_file("case_mixed.fantome", &mixed);
+    // Two packed WADs with the same path, different bytes: refused too.
+    let packed = |data: &[u8]| build_wad(3, 4, &[(xxh64(b"assets/x/a.dds", 0), 0, data.to_vec(), data.len())]);
+    let two = fantome(&[("WAD/zed.wad", &packed(&a)), ("WAD/zed.wad.client", &packed(&b))]);
+    let p = temp_file("case_two_packed.fantome", &two);
     let r = load_mod(&p);
     let _ = std::fs::remove_file(&p);
     assert!(r.is_err());
+}
+
+/// Loose files next to the packed WAD of the same name (how mods are repaired): they replace its files,
+/// whatever the order in the archive and however they are named; its other files stay.
+#[test]
+fn loose_files_replace_packed_ones() {
+    let file = |n: u8| [b"DDS ".as_slice(), &[n; 100]].concat();
+    let hash = |path: &str| xxh64(path.as_bytes(), 0);
+    let paths = ["assets/x/a.dds", "assets/x/b.dds", "assets/x/c.dds"];
+    let entries: Vec<RawEntry> = paths.iter().map(|p| (hash(p), 0, file(1), 104)).collect();
+    let wad = build_wad(3, 4, &entries);
+    let by_hash = format!("WAD/Zed.wad.client/{:016x}", hash(paths[1]));
+    let (a, b) = (file(2), file(3));
+    let mut members: Vec<(&str, &[u8])> =
+        vec![("WAD/Zed.wad.client/ASSETS/X/A.dds", &a), (&by_hash, &b), ("WAD/Zed.wad.client", &wad)];
+    for name in ["loose_first.fantome", "packed_first.fantome"] {
+        let p = temp_file(name, &fantome(&members));
+        let m = load_mod(&p);
+        let _ = std::fs::remove_file(&p);
+        let m = m.unwrap();
+        assert_eq!(m.entries.len(), 3);
+        for (path, data) in paths.iter().zip([&a, &b, &file(1)]) {
+            let e = m.entries.iter().find(|e| e.path_hash == hash(path)).unwrap();
+            assert_eq!(&e.data, data, "{name}: {path}");
+        }
+        members.reverse();
+    }
 }
 
 /// Truncated, bit-flipped and random archives (zip and .modpkg), embedded WADs and entries:

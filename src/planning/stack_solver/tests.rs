@@ -25,6 +25,7 @@ fn part(kind: PartKind, items: Vec<PoolItem>, writes: &[(&str, u64)]) -> PartCon
     PartConditions {
         kind,
         requirements: PartRequirements {
+            levels: None,
             items,
             stock_writes: writes.iter().map(|(w, h)| (w.to_string(), *h)).collect(),
             ..Default::default()
@@ -47,6 +48,7 @@ fn cond(id: &str, parts: Vec<PartConditions>) -> ModConditions {
                 path_hash: *h,
                 label: format!("{h:x}"),
                 loose: None,
+                change: Change::Replaced,
             })
         })
         .collect();
@@ -59,6 +61,7 @@ fn cond(id: &str, parts: Vec<PartConditions>) -> ModConditions {
         skin_id: 0,
         reduction: 0,
         without: Vec::new(),
+        under: Vec::new(),
         files: (0, 0),
         parts,
         locks,
@@ -247,24 +250,30 @@ fn a_flexible_part_leaves_a_contested_mount() {
     );
 }
 
+/// A mod of the files `files` with a lock on each of `entries`: `(path hash, size when it is a picture, what
+/// is done to it)`. The mod's own name for a picture is 100 higher.
+fn locking(id: &str, files: (usize, u64), entries: &[(u64, Option<u64>, Change)]) -> ModConditions {
+    let mut c = cond(id, vec![]);
+    c.files = files;
+    c.locks = entries
+        .iter()
+        .map(|&(h, bytes, change)| StockLock {
+            wad: "data/final/ui.wad.client".into(),
+            path_hash: h,
+            label: format!("{h}"),
+            loose: bytes.map(|bytes| LooseFile { path_hash: h + 100, bytes }),
+            change,
+        })
+        .collect();
+    c
+}
+
 /// Of two mods with the same files, the older one leaves a few pictures to the newer one; more than a
 /// quarter of its files, or anything but a picture, and it makes way.
 #[test]
 fn a_few_shared_pictures_are_left_to_the_newer_mod() {
-    const UI: &str = "data/final/ui.wad.client";
     let of = |id: &str, files: (usize, u64), entries: &[(u64, Option<u64>)]| {
-        let mut c = cond(id, vec![]);
-        c.files = files;
-        c.locks = entries
-            .iter()
-            .map(|&(h, bytes)| StockLock {
-                wad: UI.into(),
-                path_hash: h,
-                label: format!("{h}"),
-                loose: bytes.map(|bytes| LooseFile { path_hash: h + 100, bytes }),
-            })
-            .collect();
-        c
+        locking(id, files, &entries.iter().map(|&(h, bytes)| (h, bytes, Change::Replaced)).collect::<Vec<_>>())
     };
     let old = of("old", (8, 1000), &[(1, None), (2, Some(10)), (3, Some(20)), (4, Some(30)), (5, Some(400))]);
     let new = |entries: &[u64]| of("new", (1, 1), &entries.iter().map(|&h| (h, None)).collect::<Vec<_>>());
@@ -278,6 +287,41 @@ fn a_few_shared_pictures_are_left_to_the_newer_mod() {
     assert!(matches!(how(&[2, 3, 4]), clash::Beside::Not { with: 1, .. }), "three of eight");
     assert!(matches!(how(&[5]), clash::Beside::Not { .. }), "nearly half of what it is");
     assert!(matches!(how(&[1, 2]), clash::Beside::Not { ref lock, .. } if lock.path_hash == 1), "not a picture");
+}
+
+/// Mods that change different things about a file go together as one, unless the newer one replaces what the
+/// older one is about.
+#[test]
+fn mods_that_change_a_file_differently_are_joined() {
+    use Change::{Edited, Followed, Replaced};
+    let one = |change: Change| locking("one", (8, 800), &[(1, None, change)]);
+    for (older, newer, joined) in [
+        (Followed, Followed, true),
+        (Followed, Edited, true),
+        (Followed, Replaced, true),
+        (Edited, Followed, true),
+        (Edited, Edited, true),
+        (Edited, Replaced, false),
+        (Replaced, Followed, true),
+        (Replaced, Edited, true),
+        (Replaced, Replaced, false),
+    ] {
+        match clash::beside(&one(older), &[&one(newer)]) {
+            clash::Beside::Joined { files, with, .. } => assert!(joined && files.is_empty() && with == [0]),
+            clash::Beside::Not { with: 0, .. } => assert!(!joined, "{newer:?} over {older:?}"),
+            other => panic!("{newer:?} over {older:?}: {other:?}"),
+        }
+    }
+    // A picture is left to a mod it is not joined with; the one of a mod it is joined with is sorted out then.
+    let old = locking("old", (8, 800), &[(1, None, Followed), (2, Some(10), Replaced), (3, Some(10), Replaced)]);
+    let edits = locking("edits", (1, 1), &[(1, None, Edited), (3, Some(5), Replaced)]);
+    let picture = locking("picture", (1, 1), &[(2, Some(5), Replaced)]);
+    match clash::beside(&old, &[&picture, &edits, &one(Edited)]) {
+        clash::Beside::Joined { files, with, lock } => {
+            assert_eq!((files, with, lock.path_hash), (vec![102], vec![1, 2], 1));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -394,7 +438,7 @@ fn slot_sizes_count_not_only_their_number() {
     let a = gen("a", &[5 * MB, 5 * MB]);
     let sol = solve(std::slice::from_ref(&a), &catalog(&[small.clone(), large.clone()])).unwrap();
     assert_eq!(sol.containers[0].1, "c1");
-    let err = refusal(std::slice::from_ref(&a), &catalog(&[small.clone()]));
+    let err = refusal(std::slice::from_ref(&a), &catalog(std::slice::from_ref(&small)));
     assert!(err.contains("5.0 MB") && err.contains("0 available"), "{err}");
     // The 5 MB files leave the 9 MB slot to the file that needs it; a 2 MB file then has none.
     let cat = catalog(&[small, large, (3, sized(&[4 * MB, 4 * MB]))]);

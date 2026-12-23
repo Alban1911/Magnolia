@@ -6,7 +6,7 @@
 //!   (no option)         solve the mods together
 //!   --groups=2,3        solve every group of 2 and of 3 of them instead (one line each)
 //!   --sets=a+b,a+c      solve these groups instead (ids)
-//!   --reduction=<step>  lower the texture quality of every mod by this step (0 to 6)
+//!   --reduction=<step>  lower the texture quality of every mod by this step (0 to 12)
 //!   --dry-apply-all     also dry-apply every solved stack: each mod planned again from its recorded
 //!                       slots and written to container copies in <state_dir>/built, one after another,
 //!                       then the copies checked from scratch
@@ -90,6 +90,7 @@ fn library_mods(state_dir: &Path, ids: &[String], reduction: u8) -> Result<Vec<M
                 skin_id: m["skin_id"].as_u64().unwrap_or(0) as u32,
                 reduction,
                 without: Vec::new(),
+                under: Vec::new(),
             })
         })
         .collect()

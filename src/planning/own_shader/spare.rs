@@ -10,6 +10,7 @@ use crate::formats::propbin::is_prop_like;
 use crate::formats::wad::{self, path_hash, TocEntry};
 use crate::game::index::GameIndex;
 use crate::game::livecheck::{mount_position, replaceable_mounts, MountPos};
+use crate::log;
 use crate::planning::league_wads;
 use crate::planning::spare_slots::{is_tft_path, Remembered};
 use anyhow::Result;
@@ -75,7 +76,7 @@ pub fn spare_shaders<'i>(
                 Some(v)
             }
             Err(e) => {
-                eprintln!("[SHDR ] no unused TFT shader host is used: {e:#}");
+                log::warn(format!("unused TFT shaders are not used: {e:#}"));
                 None
             }
         }

@@ -88,6 +88,27 @@ fn skl(len: usize) -> Vec<u8> {
     v
 }
 
+/// A complete SKL with bones of these names, whose size field counts all but the names.
+fn skl_with_bones(names: &[&str]) -> Vec<u8> {
+    let n = names.len();
+    let (list, used) = (64 + n * 100, 64 + n * 108);
+    let names_at = used + n * 2;
+    let mut v = skl(names_at);
+    v[12..64].fill(0);
+    v[14..16].copy_from_slice(&(n as u16).to_le_bytes());
+    for (at, x) in [(16, n), (20, 64), (24, list), (28, used), (40, names_at)] {
+        v[at..at + 4].copy_from_slice(&(x as u32).to_le_bytes());
+    }
+    for (i, name) in names.iter().enumerate() {
+        let field = 64 + i * 100 + 96;
+        let distance = (v.len() - field) as u32;
+        v[field..field + 4].copy_from_slice(&distance.to_le_bytes());
+        v.extend_from_slice(name.as_bytes());
+        v.push(0);
+    }
+    v
+}
+
 /// An ANM whose size field at 12 counts the bytes after the first 12 (`r3d2anmd` v5, `r3d2canm` v1).
 fn anm(magic: &[u8; 8], ver: u32, len: usize) -> Vec<u8> {
     anm_counting(magic, ver, len, len - 12)
@@ -190,6 +211,25 @@ fn skl_anm_size_fields() {
     );
     skl_zeros[3015] = 1;
     assert_eq!(size_field_rule(&skl_zeros), None);
+    // A complete SKL whose field leaves out the bone names, as some tools write it: padded, the field
+    // counts the whole slot; at its own size it is not touched.
+    let named = skl_with_bones(&["Root", "Spine", "L_Hand"]);
+    let len = named.len();
+    assert!(u32::from_le_bytes(named[..4].try_into().unwrap()) < len as u32);
+    assert_eq!(size_field_rule(&named), Some((0, 0)));
+    let dec = unzstd(&prepare_for_slot(&named, PayloadKind::Skl, &slot(3, 5000, 2000), "x.skl").unwrap());
+    assert_eq!(u32::from_le_bytes(dec[0..4].try_into().unwrap()), 5000);
+    assert!(dec[4..len] == named[4..] && dec[len..].iter().all(|&b| b == 0));
+    let exact = prepare_for_slot(&named, PayloadKind::Skl, &slot(3, len as u32, 2000), "x.skl").unwrap();
+    assert_eq!(unzstd(&exact), named);
+    assert_eq!(size_field_rule(&[&named[..], &[0; 3]].concat()), Some((0, 0)));
+    // Not when a part of it is missing, or when something follows the names.
+    assert_eq!(size_field_rule(&named[..len - 1]), None);
+    assert_eq!(size_field_rule(&named[..len - 9]), None);
+    assert_eq!(size_field_rule(&[&named[..], b"more"].concat()), None);
+    let mut far = named.clone();
+    far[28..32].copy_from_slice(&(len as u32).to_le_bytes());
+    assert_eq!(size_field_rule(&far), None);
     // A layout whose field does not hold the size relation: exact fit only.
     let mut old = anm(b"r3d2anmd", 3, 4000);
     old[12..16].copy_from_slice(&77u32.to_le_bytes());

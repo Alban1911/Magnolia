@@ -118,7 +118,10 @@ pub fn finalize_stock(plan: &OverridePlan, asg: Option<&SlotAssignment>) -> Resu
             let asg = asg.ok_or_else(|| anyhow!("{} needs a slot assignment", f.label))?;
             let path = f.path.as_deref().unwrap_or("");
             match asg.bins.get(&i) {
-                Some(BinPlacement::InPlace { level }) => {
+                Some(BinPlacement::InPlace { stored: Some(bytes), .. }) => {
+                    Ok(write(entry, bytes.to_vec(), format!("in-place: {}", f.label)))
+                }
+                Some(BinPlacement::InPlace { level, .. }) => {
                     let bin = &asg.bin_bytes[&i].0;
                     let bytes = prepare_for_slot_at_level(bin, PayloadKind::Prop, entry, path, *level)
                         .with_context(|| format!("writing rewritten BIN {} in place", f.label))?;

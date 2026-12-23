@@ -8,10 +8,11 @@ use super::library::{add_mod, Imported, LibraryMod};
 use super::messages::Problem;
 use super::settings::{apply_mode_setting, mode_universe, UiSettings, FALLBACK_LOCALE};
 use super::state::SharedApp;
-use crate::apply::state::{game_patch_notice, read_active_mods};
+use crate::apply::state::{game_patch_notice, read_active_mods, read_mods_in_game};
 use crate::catalog::Catalog;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::ContainerStore;
+use crate::log;
 use crate::planning::classify::known_category;
 use anyhow::Result;
 use serde::de::DeserializeOwned;
@@ -65,10 +66,16 @@ pub(super) fn open(state_dir: &Path) -> Result<SharedApp> {
         "The settings are back to their defaults.",
         &mut damaged,
     );
-    let index = GameIndex::build(Path::new(&settings.game_dir)).ok();
+    let index = GameIndex::build(Path::new(&settings.game_dir))
+        .map_err(|e| log::error(format!("League can't be read in {}: {e:#}", settings.game_dir)))
+        .ok();
     if settings.locale.trim().is_empty() {
         settings.locale =
             index.as_ref().and_then(|ix| ix.detect_locale()).unwrap_or_else(|| FALLBACK_LOCALE.to_string());
+    }
+    if let Some(ix) = &index {
+        let version = ix.fingerprint().split(['+', '#']).next().unwrap_or_default();
+        log::info(format!("League {version} ({}) in {}", settings.locale, settings.game_dir));
     }
     apply_mode_setting(&settings);
 
@@ -80,14 +87,19 @@ pub(super) fn open(state_dir: &Path) -> Result<SharedApp> {
     }
 
     let catalog = Catalog::load(&state_dir)?;
-    eprintln!("[UI  ] {} containers in the catalog", catalog.wads.len());
+    let in_game: Vec<String> = read_mods_in_game(&state_dir).into_iter().map(|m| m.mod_name).collect();
+    log::info(format!(
+        "{} mods in the library, {} containers; in the game: {}",
+        mods.len(),
+        catalog.wads.len(),
+        if in_game.is_empty() { "none".into() } else { in_game.join(", ") }
+    ));
+    damaged.iter().for_each(log::error);
     // The game was patched while mods were applied: the next sync restores safely.
     let patch_notice = index.as_ref().and_then(|ix| {
         game_patch_notice(&state_dir, ix.fingerprint()).or_else(|| catalog.game_patch_warning(ix.fingerprint()))
     });
-    if let Some(n) = &patch_notice {
-        eprintln!("[UI  ] {n}");
-    }
+    patch_notice.iter().for_each(log::warn);
     let long_ago = Instant::now() - Duration::from_secs(10);
     Ok(SharedApp {
         catalog_note: Mutex::new(catalog_note(&catalog, &state_dir)),
@@ -110,6 +122,8 @@ pub(super) fn open(state_dir: &Path) -> Result<SharedApp> {
         modes: Mutex::new(mode_universe(index.as_ref())),
         mode_warnings: Mutex::new(read_or_default(&state_dir.join("mode_warnings.json"))),
         mod_notes: Mutex::new(read_or_default(&state_dir.join("mod_notes.json"))),
+        update: Mutex::default(),
+        setup: Mutex::default(),
         token: launch_token(),
         state_dir,
     })
@@ -120,7 +134,7 @@ pub(super) fn adopt_applied_mods(app: &SharedApp) {
     if app.lib_json_path().is_file() {
         return;
     }
-    for applied in read_active_mods(&app.state_dir) {
+    for applied in read_mods_in_game(&app.state_dir) {
         let path = Path::new(&applied.mod_path);
         if !path.is_file() {
             continue;
@@ -134,6 +148,6 @@ pub(super) fn adopt_applied_mods(app: &SharedApp) {
             }
             let _ = app.save_library(&mods);
         }
-        eprintln!("[UI  ] added the applied mod to the library: {}", m.name);
+        log::info(format!("added the applied mod {} to the library", m.name));
     }
 }

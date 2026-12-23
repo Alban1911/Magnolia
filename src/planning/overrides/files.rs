@@ -266,6 +266,13 @@ impl OverridePlan<'_> {
         super::unique(written.collect())
     }
 
+    /// The stored chunks among them (WAD and offset) that hold stock BINs rewritten only for the files that
+    /// move.
+    pub fn follows(&self) -> Vec<(String, u32)> {
+        let stock = self.files.iter().filter(|f| !f.is_relocated() && f.input.is_none() && !f.edited);
+        super::unique(stock.filter_map(|f| Some((norm_path(&f.wad_rel), f.stock_entry?.off))).collect())
+    }
+
     /// `UNHANDLED: ...` error text for the unplaceable files (up to 20, then a count), or `None`.
     pub fn unhandled_error(&self) -> Option<String> {
         if self.unplaceable.is_empty() {

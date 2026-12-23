@@ -16,9 +16,30 @@ pub(crate) fn state_problem(state_dir: &Path) -> Option<String> {
     load_state(state_dir).err().map(|e| format!("{e:#}"))
 }
 
-/// The applied mods, oldest first.
+/// The applied mods, oldest first. Mods installed as one are one, under the newest one's file.
 pub(crate) fn read_active_mods(state_dir: &Path) -> Vec<AppliedModEntry> {
     read_state_lenient(state_dir).map(|s| s.mods_list()).unwrap_or_default()
+}
+
+/// Every mod that is in the game: the applied mods, each with those it was installed on top of
+/// ([`AppliedRecord::under`]).
+pub(crate) fn read_mods_in_game(state_dir: &Path) -> Vec<AppliedModEntry> {
+    let Some(state) = read_state_lenient(state_dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for m in state.mods_list() {
+        let under = state.applied_records.get(&norm_path(&m.mod_path)).map_or(&[][..], |r| &r.under);
+        let below: Vec<AppliedModEntry> = under
+            .iter()
+            .map(|p| AppliedModEntry {
+                mod_name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+                mod_path: p.to_string_lossy().into_owned(),
+                ..m.clone()
+            })
+            .collect();
+        out.push(m);
+        out.extend(below);
+    }
+    out
 }
 
 /// The mounts whose containers hold files of each active mod (lowercased, sorted), by mod path

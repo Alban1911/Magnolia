@@ -4,7 +4,7 @@ use super::open::OpenMod;
 use super::pool::{may_use, PoolMount, PoolRules};
 use super::view::{PoolCont, PoolView};
 use super::ModDescriptor;
-use crate::apply::state::{mod_content_id, written_offsets, ActiveState};
+use crate::apply::state::{written_offsets, ActiveState};
 use crate::catalog::{Catalog, ContainerSlot, ContainerWad};
 use crate::files::norm_path;
 use crate::game::index::GameIndex;
@@ -197,11 +197,11 @@ impl<'a> StackEnv<'a> {
         }
     }
 
-    /// `desc` opened: the kept one when its file did not change, else read now.
+    /// `desc` opened: the kept one when its files did not change, else read now.
     pub(super) fn open(&self, desc: &ModDescriptor) -> Result<OpenMod> {
         let kept = self.kept.as_ref().and_then(|k| k.lock().unwrap().remove(&desc.id));
         match kept {
-            Some(o) if o.desc == *desc && o.content == mod_content_id(&desc.mod_path) => Ok(o),
+            Some(o) if o.desc == *desc && o.content == desc.content_id() => Ok(o),
             _ => OpenMod::open(desc, self),
         }
     }

@@ -4,14 +4,14 @@ use super::*;
 
 /// What an edit does with a property, in the order edits of the same property apply.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Op {
+pub(super) enum Op {
     Set,
     Remove,
     Add,
 }
 
 /// The operation a key asks for, and the path after its sign.
-fn split_sign(key: &str) -> (Op, &str) {
+pub(super) fn split_sign(key: &str) -> (Op, &str) {
     if let Some(path) = key.strip_prefix('+') {
         (Op::Add, path)
     } else if let Some(path) = key.strip_prefix('-') {
@@ -29,7 +29,7 @@ struct Leaf {
 }
 
 /// Keys of an entry that edit the dependencies of the BIN.
-const LINK_KEYS: [&str; 3] = ["links", "+links", "-links"];
+pub(super) const LINK_KEYS: [&str; 3] = ["links", "+links", "-links"];
 
 /// Class of the struct, or of the object itself, that holds the property at `path`.
 fn parent_class(obj: &BinObject, path: &[Segment]) -> Option<u32> {

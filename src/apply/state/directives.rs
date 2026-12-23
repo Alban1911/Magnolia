@@ -4,7 +4,7 @@ use crate::files::norm_path;
 use crate::planning::stack_solver::view::{BinSplit, PoolSlots};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// What the stack solver decided for one part of a mod: the container slots it uses, with the
@@ -82,7 +82,7 @@ pub(crate) struct AppliedRecord {
     pub locale: String,
     /// Normalized directives of the parts as they were applied.
     pub directives: ModDirectives,
-    /// [`mod_content_id`] of the archive when it was applied. Empty in older states.
+    /// `ModDescriptor::content_id` when it was applied. Empty in older states.
     #[serde(default)]
     pub content: String,
     /// [`APPLIER_VERSION`] of the version that applied it; 0 in older states.
@@ -97,6 +97,9 @@ pub(crate) struct AppliedRecord {
     /// Files the mod was applied without (`ModDescriptor::without`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub without: Vec<u64>,
+    /// The files of the mods it was installed on top of, as one mod with it (`ModDescriptor::under`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<PathBuf>,
 }
 
 impl AppliedRecord {

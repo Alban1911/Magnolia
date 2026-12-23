@@ -80,14 +80,18 @@ pub(super) fn load_fantome(path: &Path, archive_size: u64) -> Result<LoadedMod> 
         )
         .collect::<Result<_>>()?;
     let mut entries = Entries::default();
+    let mut packed: Vec<Member> = Vec::new();
     for (m, entry) in members.into_iter().zip(loose) {
-        if let Some(entry) = entry {
-            entries.push(entry, m.name)?;
-        } else {
-            let packed = read(&mut zip, &m)?;
-            unpack_embedded_wad(&m.wad, &packed, &known_paths, &mut entries, &mut budget)
-                .with_context(|| format!("cannot read embedded WAD {}", m.name))?;
+        match entry {
+            Some(entry) => entries.push(entry, m.name)?,
+            None => packed.push(m),
         }
+    }
+    entries.loose = entries.list.len();
+    for m in packed {
+        let wad = read(&mut zip, &m)?;
+        unpack_embedded_wad(&m.wad, &wad, &known_paths, &mut entries, &mut budget)
+            .with_context(|| format!("cannot read embedded WAD {}", m.name))?;
     }
 
     Ok(LoadedMod { archive_size, meta, entries: entries.list, game_data_yaml, thumbnail, ignored_files })

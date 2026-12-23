@@ -29,6 +29,9 @@ Download `Magnolia_Setup_x.y.z.exe` from the [latest release](https://github.com
 run it. It is signed, installs for your Windows account only and needs no administrator rights. To build it yourself, see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+**Updates.** Magnolia tells you when a new version is out. *Update* downloads its setup, checks that it is signed by the
+same publisher, installs it and opens Magnolia again. A copy that no setup installed only shows the download page.
+
 ## Use
 
 1. In **Settings** (gear button), check the League folder (the `Game` folder, with `DATA\FINAL` inside) and tick the
@@ -36,11 +39,13 @@ run it. It is signed, installs for your Windows account only and needs no admini
 2. Drop `.fantome` or `.modpkg` files into the window, or click **Import mod**. Choose a category for each: it only
    sorts the library.
 3. Click **Start Patcher**, turn on the mods you want, and play.
-4. Click **Patcher ON** to stop. The stock files are restored.
+4. Click **Patcher ON** to stop, or close Magnolia. The stock files are restored.
 
 - **Close the match** (`League of Legends.exe`) before you turn mods on or off or stop the patcher. The client may stay
   open.
-- **The mods stay in the game** when you close Magnolia, until you stop the patcher.
+- **Leave Magnolia open while you play**, minimized if you like. When it closes or Windows shuts down, it stops the patcher
+  first; closed during a match, it does so after the match. After a power cut, it does so at the next start. To keep the
+  mods in the game until you stop the patcher, turn off *Stop the patcher when Magnolia closes* in Settings.
 - The gear on a mod's card renames it, changes its category, shows its notes, and for skins picks the stock skin to
   replace.
 
@@ -53,8 +58,9 @@ it can't be installed. Whatever is still left out is listed in the mod's notes:
 - textures of a pack that have no place in the game;
 - the few pictures a newer mod also changes.
 
-**Two mods for the same thing.** The one turned on last wins and the other is turned off, with a message. If they only
-share a few pictures (at most a quarter of the older mod's files), both stay on.
+**Mods that change the same files.** If they change different things, both stay on: a retexture works on top of a map mod,
+for example. If they change the same thing, the one turned on last wins and the other is turned off, with a message. A few
+shared pictures (at most a quarter of the older mod's files) are taken from the newer mod, and both stay on.
 
 **Texture quality.** When a mod doesn't fit, Magnolia lowers the quality of its textures, as little as needed; the notes
 list each one. Turn off *Lower texture quality when a mod doesn't fit* to have such a mod refused instead. Texture packs
@@ -84,15 +90,17 @@ patcher, or use *Repair* in the Riot client: it brings back the stock files.
 | --- | --- |
 | Library, settings, backups | `%LOCALAPPDATA%\Magnolia`, or a folder named `.state` beside the exe if there is one (portable) |
 | Downloads | the `cache` folder in there |
+| Log: what was done, what went wrong, how the last match ended | `magnolia.log` in there (**Settings > Log**) |
 
-To uninstall, **stop the patcher first**, then remove Magnolia in the Windows settings. Your library and settings stay in
-that folder: delete it if you don't want them.
+To uninstall, **close Magnolia first** (it refuses while mods are in the game), then remove it in the Windows settings.
+Your library and settings stay in that folder: delete it if you don't want them.
 
 Magnolia connects to:
 
 - **Riot's CDN** for the older game archives that lend their space to mods (5 to 190 MB each, only when a mod needs one);
-- **Riot's Data Dragon** for the picture of skins that have none;
-- **GitHub** for the list of League patches, only with *Also search newer patches*;
+- **Riot's Data Dragon** for the portraits of the champions and the picture of skins that have none;
+- **GitHub** to look for a new version of Magnolia (at its start and every 6 hours), and for the list of League patches
+  with *Also search newer patches*;
 - **Google Fonts** for the font of the window.
 
 It never uploads your mods or anything about you.

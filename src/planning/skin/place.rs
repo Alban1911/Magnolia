@@ -1,5 +1,6 @@
 //! Planning a skin in the slots of a view: placing its files, rewriting and hosting its BINs.
 
+use super::around::takes_stub;
 use super::host::{host_bins, Hosted};
 use super::split::with_chain_link;
 use super::*;
@@ -273,13 +274,8 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
     fn stub(&self, it: &Item, own: &StockSlot, links: &[String]) -> Result<StockWrite> {
         let stub = build_stub_bin(&links[0]);
         let slot_path = self.input.label(it.path_hash);
-        let dims = SlotDims::from(&own.entry);
-        if let Err(e) = fit::fit(&PayloadSize::measure(&stub), dims) {
-            // The estimate is pessimistic and there is one slot: the real aligner decides.
-            let is_estimate = matches!(e, fit::NoFit::CompressedTooLarge { .. });
-            if !(is_estimate && aligns(&stub, dims, own.entry.path_hash, &slot_path)) {
-                return Err(no_room(vec![(format!("stub for {}", it.label), e.to_string())]));
-            }
+        if let Err(e) = takes_stub(&stub, own, &slot_path) {
+            return Err(no_room(vec![(format!("stub for {}", it.label), e.to_string())]));
         }
         Ok(StockWrite {
             wad_rel: own.wad_rel.clone(),

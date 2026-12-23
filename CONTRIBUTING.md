@@ -5,7 +5,8 @@
 Open an issue with:
 
 - the mod: its name, version and where to get it (don't attach mods that aren't yours);
-- the message Magnolia shows, with its *Details*;
+- the log: **Settings > Log > Show file** (your Windows user name is not in it);
+- the message Magnolia shows;
 - the other mods that were on, your client language, and the game mode if it happened in a match;
 - what you see in the game, with a screenshot if you can.
 
@@ -37,6 +38,9 @@ The installer is made from that exe with [Inno Setup 6](https://jrsoftware.org/i
 ```powershell
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss   # target\installer\Magnolia_Setup_x.y.z.exe
 ```
+
+Magnolia updates itself from the latest release on GitHub. For that, the tag is the version (`x.y.z`), the setup is
+attached under the name above, and the exe and the setup are signed with a certificate of the same name as before.
 
 ## The code
 

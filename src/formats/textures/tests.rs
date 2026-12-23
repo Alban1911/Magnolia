@@ -805,3 +805,25 @@ fn uncompressed_dds_channels_follow_the_masks() {
     let packed = dds_rgb(2, 1, 24, [0xFF_0000, 0xFF00, 0xFF, 0], 0x40, &px);
     assert!(decode_top_level(&packed).unwrap_err().to_string().contains("24 bits"));
 }
+
+/// What half the size cannot show: nothing of a flat picture or of one drawn in squares of two pixels, all
+/// of one drawn in single pixels. The same whatever format it is in.
+#[test]
+fn the_detail_lost_by_halving_is_that_of_single_pixels() {
+    let squares =
+        |edge: usize| move |x: usize, y: usize| if (x / edge + y / edge) % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] };
+    let lost = |px: &dyn Fn(usize, usize) -> [u8; 4]| {
+        let picture = bgra8(64, 32, false, px);
+        let lost = detail_lost_by_halving(&picture).unwrap();
+        assert_eq!(detail_lost_by_halving(&tex_to_dds(&picture).unwrap()), Some(lost));
+        lost
+    };
+    assert_eq!((lost(&|_, _| [9, 9, 9, 9]), lost(&squares(2))), (0, 0));
+    // 127.5 squared in three of the four channels.
+    assert_eq!(lost(&squares(1)), 3 * 65025 * 16);
+    let half = lost(&|x, y| if x < 32 { squares(1)(x, y) } else { [255; 4] });
+    assert_eq!(half, lost(&squares(1)) / 2);
+    let mut bc7 = tex(64, 64, TEX_FMT_BC7, 0, false, 0);
+    bc7.resize(12 + chain(64, 64, TEX_FMT_BC7, false), 0);
+    assert_eq!(detail_lost_by_halving(&bc7), None);
+}

@@ -115,9 +115,11 @@ impl PartPlanner for MapPart<'_> {
                     splittable: false,
                 })
                 .collect(),
+            levels: None,
             shader_needs: Vec::new(),
             directives,
             stock_writes: plan.stock_writes(),
+            follows: Vec::new(),
             warnings,
             skipped: Vec::new(),
             summary,

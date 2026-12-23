@@ -6,8 +6,9 @@
 //! by their own warning) or although this part placed it (a synthesized path, a moved mod file);
 //! a name of a moved mod file that still resolves to its stock copy is stale (the rewrite missed
 //! it: the game would load the original). A name that resolves to an entry this part writes must
-//! decode as the type its extension promises (textures as `TEX` or `DDS`). Any failure is an
-//! internal error: the apply is refused and the names printed.
+//! decode as the type its extension promises (textures as `TEX` or `DDS`), unless it is empty: only a
+//! file the mod itself ships that way is. Any failure is an internal error: the apply is refused and the
+//! names printed.
 //!
 //! Names that were already dangling in the stock game or in the mod (stale links the appliers
 //! warn about) are not this part's doing and are not checked.
@@ -138,7 +139,7 @@ impl FinalSet<'_> {
                                 show()
                             ));
                         } else if let (Some(p), Some(data)) = (path.as_deref(), self.written.get(&k)) {
-                            if !decodes_as(p, data) {
+                            if !data.is_empty() && !decodes_as(p, data) {
                                 problems.push(format!(
                                     "{label}: names {p}, whose new content does not decode as .{} (starts with {:02x?})",
                                     p.rsplit('.').next().unwrap_or(""),
@@ -210,6 +211,8 @@ mod tests {
         // The slot holds something that is not a texture.
         let e = set([(sh, bad)].into_iter().collect()).check(&[("type".into(), &ok_bin)]).unwrap_err().to_string();
         assert!(e.contains("does not decode as .tex"), "{e}");
+        // A file the mod ships empty is left as its author made it.
+        set([(sh, &[][..])].into_iter().collect()).check(&[("empty".into(), &ok_bin)]).unwrap();
         // A rewrite that missed the moved file (by string or by FILE hash): stale.
         for as_string in [true, false] {
             let stale = bin_with_refs(&[tex], as_string);

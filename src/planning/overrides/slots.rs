@@ -2,14 +2,16 @@
 
 use super::banks::bank_id_map;
 use super::fits::in_place_fit;
+use super::given::Given;
 use super::{unique, wad_file_name, OverridePlan, Placement};
 use crate::catalog::{ContainerSlot, ContainerWad};
+use crate::files::norm_path;
 use crate::formats::propbin::{build_stub_bin, DUMMY_OVERHEAD};
 use crate::formats::wad::{self, TocEntry};
 use crate::game::index::bin_reference_hashes;
 use crate::game::livecheck::is_boot_wad;
 use crate::packing::fit::{fit, may_fit_tighter, BinGrowth, NoFit, PayloadSize, SlotDims, MAX_LEVEL, TIGHT_LEVEL};
-use crate::packing::pack::{pack, Assignment, PackItem, PackResult, Unfitted};
+use crate::packing::pack::{pack, PackItem, PackResult, Unfitted};
 use crate::packing::pathsynth::{RedirectJob, RefPaths, SlotRedirects, MAX_SUFFIX, MAX_SYNTH_LEN};
 use crate::packing::slotprep::{aligns, raw_slot_ok};
 use crate::planning::own_shader::rewrite_shader_object_paths;
@@ -17,16 +19,20 @@ use anyhow::{bail, Result};
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use xxhash_rust::xxh64::xxh64;
 
 /// Options of [`assign_with_shaders`].
 #[derive(Debug, Clone, Copy)]
-pub struct AssignOptions {
+pub struct AssignOptions<'g> {
     /// Measure again at zstd levels 19 and 22 what level 3 finds too large: in-place BINs, hosted
     /// BINs and the last few relocated files (slower; use for the final assignment and for a
     /// container that failed without it, not for ranking containers).
     pub tight: bool,
     /// The paths the slots are given.
     pub paths: RefPaths,
+    /// What was decided before about some files.
+    pub given: Option<&'g Given<'g>>,
 }
 
 /// What a container slot receives.
@@ -52,6 +58,8 @@ pub enum BinPlacement {
     InPlace {
         /// zstd level the fit was measured at.
         level: i32,
+        /// What is written, when it was made to find out.
+        stored: Option<Arc<Vec<u8>>>,
     },
     /// Rewritten BIN in container slot `slots[slot]`, stub in the stock slot.
     Hosted {
@@ -172,12 +180,12 @@ fn with_twins(label: &str, n: usize) -> String {
 /// rewritten; BINs with a stock slot go in place when they fit, else into a container slot their stub
 /// links to (synthesized `.bin` path). Identical payloads share a slot. Slot names are irrelevant
 /// (universal slots): every reference uses a synthesized path.
-pub fn assign_with_shaders(
-    plan: &OverridePlan,
+pub fn assign_with_shaders<'p>(
+    plan: &'p OverridePlan<'p>,
     container: &ContainerWad,
     usable: &dyn Fn(usize, &ContainerSlot) -> bool,
-    opts: AssignOptions,
-    shaders: &BTreeMap<String, String>,
+    opts: AssignOptions<'p>,
+    shaders: &'p BTreeMap<String, String>,
 ) -> Result<std::result::Result<SlotAssignment, AssignFailure>> {
     let free = container.slots.iter().enumerate().filter(|(i, s)| (s.t == 0 || s.t == 3) && usable(*i, s));
     let mut a = Assigner {
@@ -185,6 +193,7 @@ pub fn assign_with_shaders(
         opts,
         shaders,
         free: free.map(|(_, s)| s.clone()).collect(),
+        reserved: opts.given.iter().flat_map(|g| g.slots.values().copied()).collect(),
         taken: HashSet::new(),
         slots: Vec::new(),
     };
@@ -206,10 +215,12 @@ pub fn assign_with_shaders(
 
 struct Assigner<'p> {
     plan: &'p OverridePlan<'p>,
-    opts: AssignOptions,
+    opts: AssignOptions<'p>,
     shaders: &'p BTreeMap<String, String>,
     /// The slots that may be used.
     free: Vec<ContainerSlot>,
+    /// Those reserved for one file each ([`Given::slots`]).
+    reserved: HashSet<u64>,
     /// The path hashes of those used so far.
     taken: HashSet<u64>,
     slots: Vec<AssignedSlot>,
@@ -249,6 +260,22 @@ impl Assigner<'_> {
             Placement::Relocated { suffix, .. } => suffix.clone(),
             _ => ".bin".to_string(),
         }
+    }
+
+    /// The hash the path of slot `slot_hash`, which holds file `i`, is made for. A stand-in goes by the file,
+    /// not by the slot: the BINs that name it are then the same bytes, measured once, wherever it goes.
+    fn named_after(&self, slot_hash: u64, i: usize) -> u64 {
+        let f = &self.plan.files[i];
+        match self.opts.paths {
+            RefPaths::Real => slot_hash,
+            RefPaths::StandIn => xxh64(norm_path(&f.wad_rel).as_bytes(), f.path_hash),
+        }
+    }
+
+    /// The slot reserved for file `i`.
+    fn own_slot(&self, i: usize) -> Option<&ContainerSlot> {
+        let h = *self.opts.given?.slots.get(&i)?;
+        self.free.iter().find(|s| s.hash() == Some(h))
     }
 
     /// The relocated files, identical content together (hash match confirmed byte for byte;
@@ -293,14 +320,26 @@ impl Assigner<'_> {
         if groups.is_empty() {
             return Ok(Ok(()));
         }
+        // Each in the slot reserved for it, the others in those that are reserved for none.
         let try_pack = |groups: &[Group]| {
-            let item = |(i, g): (usize, &Group)| PackItem {
-                key: i as u64,
-                size: g.size,
-                prefer_raw: false,
-                raw_allowed: g.raw_allowed,
-            };
-            pack(&groups.iter().enumerate().map(item).collect::<Vec<_>>(), &self.free, |_| true)
+            let mut own: Vec<(u64, u64)> = Vec::new();
+            let mut others: Vec<PackItem> = Vec::new();
+            for (i, g) in groups.iter().enumerate() {
+                let slot = self.own_slot(g.files[0]);
+                let slot =
+                    slot.filter(|s| (s.t == wad::TYPE_ZSTD || g.raw_allowed) && fit(&g.size, (*s).into()).is_ok());
+                match slot.and_then(ContainerSlot::hash) {
+                    Some(h) => own.push((i as u64, h)),
+                    None => others.push(PackItem {
+                        key: i as u64,
+                        size: g.size,
+                        prefer_raw: false,
+                        raw_allowed: g.raw_allowed,
+                    }),
+                }
+            }
+            let packed = pack(&others, &self.free, |s| s.hash().is_some_and(|h| !self.reserved.contains(&h)));
+            (own, packed)
         };
         // The files left over and the level to measure them at, while each may still fit.
         let retry = |r: &PackResult, groups: &[Group]| -> Option<Vec<(usize, i32)>> {
@@ -310,7 +349,7 @@ impl Assigner<'_> {
             let level = |g: usize| next_level(&groups[g].size, self.free.iter());
             r.unfitted.iter().map(|u| u.key as usize).map(|g| Some((g, level(g)?))).collect()
         };
-        let mut r = try_pack(&groups);
+        let (mut own, mut r) = try_pack(&groups);
         let mut again = retry(&r, &groups);
         while let Some(left) = again.as_ref().filter(|_| self.opts.tight) {
             let sizes: Vec<(usize, PayloadSize)> = left
@@ -323,7 +362,7 @@ impl Assigner<'_> {
             for (g, s) in sizes {
                 groups[g].size = s;
             }
-            r = try_pack(&groups);
+            (own, r) = try_pack(&groups);
             again = retry(&r, &groups);
         }
         if !r.fits() {
@@ -334,19 +373,24 @@ impl Assigner<'_> {
             let reasons = r.unfitted.iter().map(reason).collect();
             return Ok(Err(AssignFailure { hosting_stage: again.is_some(), reasons }));
         }
-        let named = |a: &Assignment| (a.slot_hash, self.suffix_of(groups[a.key as usize].files[0]));
-        let refs = self.opts.paths.get_all(&r.assignments.iter().map(named).collect::<Vec<_>>())?;
-        for a in r.assignments {
-            self.taken.insert(a.slot_hash);
-            let files = std::mem::take(&mut groups[a.key as usize].files);
-            self.slots.push(AssignedSlot {
-                ref_path: refs[&(a.slot_hash, self.suffix_of(files[0]))].clone(),
-                slot_path: a.slot_path,
-                slot_hash: a.slot_hash,
-                files,
+        own.extend(r.assignments.iter().map(|a| (a.key, a.slot_hash)));
+        let paths: HashMap<u64, &str> = self.free.iter().filter_map(|s| Some((s.hash()?, s.p.as_str()))).collect();
+        let name = |files: &[usize], h: u64| (self.named_after(h, files[0]), self.suffix_of(files[0]));
+        let named: Vec<(u64, String)> = own.iter().map(|&(g, h)| name(&groups[g as usize].files, h)).collect();
+        let refs = self.opts.paths.get_all(&named)?;
+        let slots: Vec<AssignedSlot> = own
+            .into_iter()
+            .zip(named)
+            .map(|((g, slot_hash), named)| AssignedSlot {
+                ref_path: refs[&named].clone(),
+                slot_path: paths[&slot_hash].to_string(),
+                slot_hash,
+                files: std::mem::take(&mut groups[g as usize].files),
                 hosted_bin: false,
-            });
-        }
+            })
+            .collect();
+        self.taken.extend(slots.iter().map(|s| s.slot_hash));
+        self.slots.extend(slots);
         Ok(Ok(()))
     }
 
@@ -359,9 +403,10 @@ impl Assigner<'_> {
         // (file, where its keys lead)
         let mut jobs: Vec<(usize, RedirectJob)> = Vec::new();
         for s in &self.slots {
+            let slot_hash = self.named_after(s.slot_hash, s.files[0]);
             jobs.extend(s.files.iter().map(|&i| {
                 let keys = files[i].moved_keys().to_vec();
-                (i, RedirectJob { keys, slot_hash: s.slot_hash, default_suffix: self.suffix_of(i) })
+                (i, RedirectJob { keys, slot_hash, default_suffix: self.suffix_of(i) })
             }));
         }
         let split = ambiguous(jobs.iter().flat_map(|(_, j)| j.keys.iter().map(|k| (k.0, j.slot_hash))));
@@ -474,24 +519,14 @@ impl Assigner<'_> {
                 _ => None,
             })
             .collect();
-        let fits: Vec<std::result::Result<i32, NoFit>> =
-            at_stock.par_iter().map(|(i, entry)| in_place_fit(&bytes[i].0, entry, self.opts.tight)).collect();
+        let fits: Vec<Result<Option<BinPlacement>>> =
+            at_stock.par_iter().map(|(i, entry)| self.stay(*i, entry, &bytes[i].0)).collect();
         let mut bins: HashMap<usize, BinPlacement> = HashMap::new();
         let mut hosted: Vec<Hosted> = Vec::new();
         for ((i, entry), fit) in at_stock.into_iter().zip(fits) {
-            let e = match fit {
-                Ok(level) => {
-                    bins.insert(i, BinPlacement::InPlace { level });
-                    continue;
-                }
-                Err(e) => e,
-            };
-            if is_boot_wad(&files[i].wad_rel) {
-                bail!(
-                    "UNHANDLED: {} does not fit its stock slot ({e}) and cannot be moved: the game reads {} at startup, before any container is mounted, so a stub there would point at nothing",
-                    files[i].label,
-                    wad_file_name(&files[i].wad_rel)
-                );
+            if let Some(in_place) = fit? {
+                bins.insert(i, in_place);
+                continue;
             }
             match hosted.iter_mut().find(|g| bytes[&g[0].0].0 == bytes[&i].0) {
                 Some(g) => g.push((i, entry)),
@@ -513,6 +548,33 @@ impl Assigner<'_> {
         Ok(Ok(bins))
     }
 
+    /// The placement of BIN `i`, whose final bytes are `bytes`, in its stock slot `entry` when it stays there.
+    fn stay(&self, i: usize, entry: &TocEntry, bytes: &[u8]) -> Result<Option<BinPlacement>> {
+        let f = &self.plan.files[i];
+        let at_boot = is_boot_wad(&f.wad_rel);
+        if let Some(given) = self.opts.given.filter(|_| !at_boot) {
+            if given.slots.contains_key(&i) {
+                return Ok(None);
+            }
+            if let Some(levels) = &given.levels {
+                let stay = |&level: &i32| {
+                    let stored = given.stored.get(i, bytes, entry, f.path.as_deref(), level)?;
+                    Some(BinPlacement::InPlace { level, stored: Some(stored) })
+                };
+                return Ok(levels.get(&i).and_then(stay));
+            }
+        }
+        match in_place_fit(bytes, entry, self.opts.tight) {
+            Ok(level) => Ok(Some(BinPlacement::InPlace { level, stored: None })),
+            Err(e) if at_boot => bail!(
+                "UNHANDLED: {} does not fit its stock slot ({e}) and cannot be moved: the game reads {} at startup, before any container is mounted, so a stub there would point at nothing",
+                f.label,
+                wad_file_name(&f.wad_rel)
+            ),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Give the BINs `group`, whose final bytes are `bytes`, a container slot their stubs can link to.
     fn host(&mut self, group: &Hosted, bytes: &[u8]) -> Result<std::result::Result<(), AssignFailure>> {
         let label = &self.plan.files[group[0].0].label;
@@ -525,8 +587,15 @@ impl Assigner<'_> {
         let mut size = PayloadSize::measure(bytes);
         // Slots whose name makes a stub that does not fit.
         let mut refused: HashSet<u64> = HashSet::new();
+        // First the slot reserved for them, then those that are reserved for none.
+        let mut own: Option<u64> = group.iter().find_map(|(i, _)| self.own_slot(*i)).and_then(ContainerSlot::hash);
         loop {
-            let open = |s: &ContainerSlot| s.hash().is_some_and(|h| !self.taken.contains(&h) && !refused.contains(&h));
+            let open = |s: &ContainerSlot| {
+                s.hash().is_some_and(|h| match own {
+                    Some(own) => h == own,
+                    None => !self.taken.contains(&h) && !refused.contains(&h) && !self.reserved.contains(&h),
+                })
+            };
             let item = PackItem { key: 0, size, prefer_raw: false, raw_allowed };
             let r = pack(std::slice::from_ref(&item), &self.free, open);
             let Some(a) = r.assignments.into_iter().next() else {
@@ -535,6 +604,9 @@ impl Assigner<'_> {
                         size = PayloadSize::measure_at(bytes, level);
                         continue;
                     }
+                }
+                if own.take().is_some() {
+                    continue;
                 }
                 let why = r.unfitted.first().map(|u| u.reason.clone()).unwrap_or_default();
                 return Ok(Err(AssignFailure {
@@ -546,6 +618,7 @@ impl Assigner<'_> {
             let stub = build_stub_bin(&link);
             if !group.iter().all(|(_, entry)| stub_fits(entry, &stub)) {
                 refused.insert(a.slot_hash);
+                own = None;
                 continue;
             }
             self.taken.insert(a.slot_hash);

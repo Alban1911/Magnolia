@@ -1,8 +1,9 @@
-//! The user's choices: League folder, client language, game modes and texture quality.
+//! The user's choices: League folder, client language, game modes, texture quality and look of the page.
 
 use super::state::SharedApp;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::{self, GameMode};
+use crate::log;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -17,12 +18,27 @@ pub(super) struct UiSettings {
     pub(super) disabled_modes: Option<Vec<String>>,
     /// Lower the quality of large textures when a mod or the stack does not fit otherwise
     /// (`planning::prepare`). On by default; off, such a mod is refused.
-    #[serde(default = "reduced_by_default")]
+    #[serde(default = "on")]
     pub(super) allow_reduced_textures: bool,
+    /// Stop the patcher when the app closes ([`super::close`]). Off, the mods stay in the game.
+    #[serde(default = "on")]
+    pub(super) stop_on_close: bool,
+    #[serde(default)]
+    pub(super) look: Look,
 }
 
-/// [`UiSettings::allow_reduced_textures`] when the user never chose.
-fn reduced_by_default() -> bool {
+/// How the page looks. Kept here because the page can't: its address, which its own storage belongs to,
+/// changes at every start.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Look {
+    pub(super) dark: bool,
+    /// Champion Skin shows all its mods, with a filter for each champion, and not the champions first.
+    pub(super) skin_list: bool,
+}
+
+/// A setting that is on when the user never chose.
+fn on() -> bool {
     true
 }
 
@@ -30,7 +46,14 @@ impl Default for UiSettings {
     fn default() -> Self {
         let game_dir = r"C:\Riot Games\League of Legends\Game".to_string();
         let locale = detect_locale(Path::new(&game_dir));
-        Self { game_dir, locale, disabled_modes: None, allow_reduced_textures: reduced_by_default() }
+        Self {
+            game_dir,
+            locale,
+            disabled_modes: None,
+            allow_reduced_textures: on(),
+            stop_on_close: on(),
+            look: Look::default(),
+        }
     }
 }
 
@@ -53,7 +76,11 @@ impl UiSettings {
 pub(super) fn apply_mode_setting(s: &UiSettings) {
     let disabled = s.disabled();
     if livecheck::disabled_modes() != disabled {
-        eprintln!("[UI  ] game modes not played: {:?}", disabled.iter().map(|m| m.label()).collect::<Vec<_>>());
+        let labels: Vec<String> = disabled.iter().map(|m| m.label()).collect();
+        log::info(format!(
+            "game modes not played: {}",
+            if labels.is_empty() { "none".into() } else { labels.join(", ") }
+        ));
         livecheck::set_disabled_modes(disabled);
     }
 }
@@ -100,6 +127,15 @@ fn game_folder(dir: &str) -> Result<String> {
     })
 }
 
+/// Save how the page looks (`body`; absent fields keep their value).
+pub(super) fn change_look(app: &SharedApp, body: &serde_json::Value) {
+    let mut s = app.settings.lock().unwrap();
+    let chosen = |key: &str| body.get(key).and_then(|x| x.as_bool());
+    s.look.dark = chosen("dark").unwrap_or(s.look.dark);
+    s.look.skin_list = chosen("skin_list").unwrap_or(s.look.skin_list);
+    let _ = app.save_settings(&s);
+}
+
 /// Save the settings dialog's choices (`body`; absent fields keep their value), all or none. A choice
 /// the applied mods depend on (League folder, language, game modes, reduced textures) asks for a
 /// re-sync while the patcher is on; the catalog check that follows every save runs it
@@ -133,6 +169,9 @@ pub(super) fn change_settings(app: &SharedApp, body: &serde_json::Value) -> Resu
     if let Some(allow) = body.get("allow_reduced_textures").and_then(|x| x.as_bool()) {
         reduce_changed = s.allow_reduced_textures != allow;
         s.allow_reduced_textures = allow;
+    }
+    if let Some(stop) = body.get("stop_on_close").and_then(|x| x.as_bool()) {
+        s.stop_on_close = stop;
     }
     let _ = app.save_settings(&s);
     if modes_changed {

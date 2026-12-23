@@ -21,10 +21,12 @@ use xxhash_rust::xxh64::xxh64;
 
 mod editor;
 mod edits;
+mod join;
 mod schema;
 mod values;
 
 use editor::Editor;
+pub use join::join_game_data;
 pub use schema::ClassSchema;
 use schema::{hash_width, parse_path, Segment, Shape, Sub};
 use values::*;
