@@ -40,7 +40,7 @@ pub struct FinalSet<'a> {
 }
 
 /// What a BIN names exactly: `(hash, lowercase path when it is a string)`.
-fn names(bin: &[u8]) -> Result<Vec<(u64, Option<String>)>> {
+pub(crate) fn names(bin: &[u8]) -> Result<Vec<(u64, Option<String>)>> {
     fn walk(v: &BinValue, out: &mut Vec<(u64, Option<String>)>) {
         match v {
             BinValue::String(b) if b.iter().any(|&c| c == b'/' || c == b'\\') => {

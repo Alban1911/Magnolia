@@ -319,7 +319,7 @@ impl PartPlanner for GenericPart<'_> {
         );
         let (conts, dirs) = (view.clone(), directives.clone());
         Ok(PlannedPart {
-            entry: (LABEL.to_string(), 0),
+            label: LABEL.to_string(),
             tag: "gen".to_string(),
             items,
             levels: asg.as_ref().map(|a| self.levels(a)),

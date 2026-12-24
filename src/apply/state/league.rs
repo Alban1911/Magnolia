@@ -1,14 +1,19 @@
-//! Whether League is running.
+//! Whether League is running, and its client.
 
 /// Whether a game is running: no game file may change then. Never in unit tests: their installs are
 /// made up, and must not depend on what runs on the machine.
 pub(crate) fn is_league_running() -> bool {
-    !cfg!(test) && is_running("League of Legends.exe")
+    !cfg!(test) && process("League of Legends.exe").is_some()
 }
 
-/// Whether a program whose file is named `exe` runs. Asks Windows itself: while it shuts down, no program
-/// that could tell can be started any more.
-fn is_running(exe: &str) -> bool {
+/// The process of the League client (the window a match is started from), when it is open. None in unit tests.
+pub(crate) fn league_client() -> Option<u32> {
+    process("LeagueClient.exe").filter(|_| !cfg!(test))
+}
+
+/// The process of a program whose file is named `exe`, if one runs. Asks Windows itself: while it shuts down,
+/// no program that could tell can be started any more.
+fn process(exe: &str) -> Option<u32> {
     /// `PROCESSENTRY32W`
     #[repr(C)]
     struct Process {
@@ -37,15 +42,15 @@ fn is_running(exe: &str) -> bool {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE {
-            return false;
+            return None;
         }
         let mut process: Process = std::mem::zeroed();
         process.size = std::mem::size_of::<Process>() as u32;
         let mut there = Process32FirstW(snapshot, &mut process) != 0;
-        let mut found = false;
-        while there && !found {
+        let mut found = None;
+        while there && found.is_none() {
             let name = process.exe.split(|&c| c == 0).next().unwrap_or_default();
-            found = String::from_utf16_lossy(name).eq_ignore_ascii_case(exe);
+            found = String::from_utf16_lossy(name).eq_ignore_ascii_case(exe).then_some(process.id);
             there = Process32NextW(snapshot, &mut process) != 0;
         }
         CloseHandle(snapshot);
@@ -62,7 +67,7 @@ mod tests {
     fn running_programs_are_found_by_name() {
         let exe = std::env::current_exe().unwrap();
         let name = exe.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(is_running(&name) && is_running(&name.to_uppercase()));
-        assert!(!is_running("no such program.exe") && !is_running(""));
+        assert!(process(&name).is_some() && process(&name) == process(&name.to_uppercase()));
+        assert!(process("no such program.exe").is_none() && process("").is_none());
     }
 }

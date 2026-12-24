@@ -6,8 +6,8 @@ use super::state::SharedApp;
 use crate::apply::state::is_league_running;
 use crate::formats::mod_reader::{load_mod, LoadedMod};
 use crate::game::index::GameIndex;
-use crate::planning::asset::{detect_skin_bins, MAX_PROBED_SKIN_ID};
-use crate::planning::classify::{category, classify_mod, default_skin_id, ModParts, PartKind, CATEGORIES};
+use crate::planning::asset::detect_skin_bins;
+use crate::planning::classify::{category, classify_mod, ModParts, PartKind, CATEGORIES};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,12 +25,9 @@ pub(super) struct LibraryMod {
     /// A key of `classify::CATEGORIES`: guessed on import, then the user's choice.
     pub(super) category: String,
     pub(super) champion: Option<String>,
-    /// Stock skin slot the mod's skin parts replace (default: the detected skin id).
-    pub(super) skin_id: u32,
-    /// Skin ids of the skin BINs the mod ships (any champion), sorted. Empty for non-skin mods and
-    /// for library entries imported by older versions.
+    /// The skin whose official picture stands for a mod without one: the first the mod is for.
     #[serde(default)]
-    pub(super) shipped_skins: Vec<u32>,
+    pub(super) skin_id: u32,
     pub(super) format: String,
     pub(super) file_size: u64,
     pub(super) mod_path: String,
@@ -41,6 +38,10 @@ pub(super) struct LibraryMod {
     #[serde(default)]
     pub(super) enabled_at: u64,
     pub(super) added_at: u64,
+    /// How many files it counted on were missing when it was first looked at (`prepare::Repairs`): more later
+    /// means that an update of the game took them away.
+    #[serde(default)]
+    pub(super) missing_files: Option<usize>,
 }
 
 /// Turn the mod `id` on (it becomes the last one turned on) or off.
@@ -135,9 +136,6 @@ pub(super) fn add_mod(app: &SharedApp, path: &Path, copy: bool, enabled: bool) -
     let parts = display_parts(&loaded, index.as_ref());
     let champion = parts.champions().first().map(|c| c.to_string());
     let category = category(&loaded, &parts, index.as_ref()).to_string();
-    let mut shipped_skins: Vec<u32> = parts.skin_bins.iter().map(|b| b.skin_id).collect();
-    shipped_skins.sort_unstable();
-    shipped_skins.dedup();
 
     let mut mods = app.mods.lock().unwrap();
     let base = sanitize_id(&loaded.meta.name);
@@ -169,8 +167,7 @@ pub(super) fn add_mod(app: &SharedApp, path: &Path, copy: bool, enabled: bool) -
         version: loaded.meta.version.clone(),
         category,
         champion,
-        skin_id: default_skin_id(&parts.skin_bins).unwrap_or(0),
-        shipped_skins,
+        skin_id: parts.skin_bins.iter().map(|b| b.skin_id).min().unwrap_or(0),
         format: loaded.meta.format.clone(),
         file_size: loaded.archive_size,
         mod_path: mod_path.to_string_lossy().into_owned(),
@@ -178,6 +175,7 @@ pub(super) fn add_mod(app: &SharedApp, path: &Path, copy: bool, enabled: bool) -
         enabled,
         enabled_at: 0,
         added_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+        missing_files: None,
     };
     mods.push(item.clone());
     app.save_library(&mods)?;
@@ -220,9 +218,6 @@ pub(super) fn replace_mod(app: &SharedApp, old: &str, new: &str) -> Result<bool>
     let m = &mut mods[at];
     m.name = was.name;
     m.category = was.category;
-    if m.shipped_skins == was.shipped_skins {
-        m.skin_id = was.skin_id;
-    }
     m.enabled = was.enabled;
     m.enabled_at = was.enabled_at;
     delete_mod(app, &mut mods, old);
@@ -230,12 +225,10 @@ pub(super) fn replace_mod(app: &SharedApp, old: &str, new: &str) -> Result<bool>
     Ok(active && was.enabled)
 }
 
-/// Change what the user decides about the mod `id`: those of `name`, `category` (one of [`CATEGORIES`]) and
-/// `skin_id` (the stock skin it replaces) that `edit` has, all or none. True when the mod is in the game and
-/// must be applied again, for another skin.
-pub(super) fn edit_mod(app: &SharedApp, edit: &Value) -> Result<bool> {
+/// Change what the user decides about the mod `id`: those of `name` and `category` (one of [`CATEGORIES`])
+/// that `edit` has, all or none.
+pub(super) fn edit_mod(app: &SharedApp, edit: &Value) -> Result<()> {
     let text = |k: &str| edit.get(k).and_then(|x| x.as_str()).map(str::trim);
-    let active = *app.patcher_active.lock().unwrap();
     let mut mods = app.mods.lock().unwrap();
     let id = text("id").unwrap_or_default();
     let at = mods.iter().position(|m| m.id == id).context("this mod is no longer in the library")?;
@@ -252,18 +245,10 @@ pub(super) fn edit_mod(app: &SharedApp, edit: &Value) -> Result<bool> {
         }
         m.category = category.to_string();
     }
-    if let Some(skin) = edit.get("skin_id") {
-        let skin = skin.as_u64().filter(|&n| n <= MAX_PROBED_SKIN_ID as u64);
-        m.skin_id = skin.with_context(|| format!("the skin must be a number from 0 to {MAX_PROBED_SKIN_ID}"))? as u32;
-    }
-    let resync = active && m.enabled && m.skin_id != mods[at].skin_id;
-    if resync && is_league_running() {
-        bail!(LEAGUE_RUNS);
-    }
     let before = std::mem::replace(&mut mods[at], m);
     if let Err(e) = app.save_library(&mods) {
         mods[at] = before;
         return Err(e.context("the library could not be saved"));
     }
-    Ok(resync)
+    Ok(())
 }

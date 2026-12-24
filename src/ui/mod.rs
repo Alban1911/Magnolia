@@ -6,7 +6,8 @@
 //! - [`library`], [`preview`] and [`settings`]: the user's mods, their pictures, the user's choices;
 //! - [`jobs`] run in the background: [`sync`] brings the game to the mods that are turned on, [`containers`]
 //!   checks the container catalog; [`checks`] looks which mods can be installed; [`last_match`] tells the log
-//!   how League fared with them; [`close`] stops the patcher before the app closes;
+//!   how League fared with them; [`repair`] puts the mods in again after the Riot client took them out;
+//!   [`close`] stops the patcher before the app closes;
 //! - [`update`] finds and installs new versions of Magnolia, after a look at their [`signature`];
 //! - [`messages`] and [`notes`] put technical errors and warnings into plain words.
 
@@ -21,6 +22,7 @@ mod library;
 mod messages;
 mod notes;
 mod preview;
+mod repair;
 mod routes;
 mod settings;
 mod signature;
@@ -84,6 +86,8 @@ pub fn start(state_dir: &Path) -> Result<App> {
     });
     let updated = app.clone();
     thread::spawn(move || update::watch(&updated));
+    let watched = app.clone();
+    thread::spawn(move || repair::watch(&watched));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("failed to open a local port")?;
     let url = format!("http://127.0.0.1:{}", listener.local_addr()?.port());

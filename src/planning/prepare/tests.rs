@@ -1,9 +1,6 @@
 use super::reduce::STEPS;
 use super::*;
-use crate::formats::propbin::{
-    encode_object, fnv1a_32, BinField, BinObject, BinStruct, BinValue, PropBin, KIND_EMBED, KIND_FILE, KIND_LIST,
-    KIND_U32, KIND_VEC2, KIND_VEC4,
-};
+use crate::formats::propbin::*;
 use crate::formats::textures::{tex_to_dds, texture_size};
 use crate::formats::wad::path_hash;
 use crate::planning::overrides::test_support::{bin_with_refs, fake_install, noise, tmp_root};
@@ -448,4 +445,218 @@ fn real_mods_shrink_at_every_step() {
         }
         eprintln!("{line}");
     }
+}
+
+/// The skin BINs of a champion share what is the same in all of them, and name no object twice.
+#[test]
+fn skins_share_what_they_have_in_common() {
+    let skin_path = |id: u32| format!("data/characters/ahri/skins/skin{id}.bin");
+    let object = |name: &str, links: &[&str], text: usize| -> (u32, Vec<u8>) {
+        let link = |n: &&str| BinValue::Fixed(KIND_LINK, fnv1a_32(n).to_le_bytes().to_vec());
+        let text = noise(b"", text, fnv1a_32(name)).iter().map(|b| b'a' + b % 26).collect();
+        let mut fields = vec![BinField { name: 1, value: BinValue::String(text) }];
+        fields.extend(links.iter().map(|n| BinField { name: 2, value: link(n) }));
+        (7, encode_object(&BinObject { path_hash: fnv1a_32(name), class_hash: 7, fields }).unwrap())
+    };
+    let bin = |dependencies: &[&str], objects: Vec<(u32, Vec<u8>)>| {
+        let (classes, objects) = objects.into_iter().unzip();
+        let dependencies = dependencies.iter().map(|d| d.as_bytes().to_vec()).collect();
+        PropBin { dependencies, classes, objects, ..Default::default() }.to_bytes()
+    };
+    let names = |bin: &PropBin| -> HashSet<u32> { bin.objects.iter().filter_map(|b| object_hash(b)).collect() };
+    let hashes = |names: &[&str]| -> HashSet<u32> { names.iter().map(|n| fnv1a_32(n)).collect() };
+    const ROOT: &str = "data/characters/ahri/ahri.bin";
+    // Each skin: its own object, one that names it, one the BIN of the champion defines too, and the others.
+    let skin = |id: u32, link: &str| {
+        let own = format!("skin{id}");
+        let common = [("model", 3000), ("effect", 3000), ("defined twice", 500)];
+        let mut objects = vec![object(&own, &["model"], 100), object("material", &["own"], 100)];
+        objects.push(object("own", &[], 50 + id as usize));
+        objects.extend(common.map(|(n, size)| object(n, &["effect", "elsewhere"], size)));
+        bin(&[link], objects)
+    };
+    let root = tmp_root("prepare_shared_skins");
+    let small = bin(&[ROOT], vec![object("stock", &[], 1500)]);
+    let stock = [0, 1, 2].map(skin_path);
+    let mut files: Vec<(&str, u8, Vec<u8>)> = stock.iter().map(|p| (p.as_str(), 3, small.clone())).collect();
+    files.push((ROOT, 3, bin(&[], vec![object("defined twice", &[], 10)])));
+    fake_install(&root, &[(AHRI, files)]);
+    let index = GameIndex::build(&root).unwrap();
+    let skins = |link: &dyn Fn(u32) -> &'static str| {
+        // The game has no skin 9.
+        let of = |id: u32| entry("ahri.wad.client", &skin_path(id), &skin(id, link(id)));
+        loaded_mod([0, 1, 2, 9].map(of).to_vec())
+    };
+
+    let whole = skins(&|_| ROOT);
+    let mut m = whole.clone();
+    share::share_objects(&mut m, &index);
+    let [.., nine, shared] = &m.entries[..] else { panic!() };
+    assert_eq!(m.entries.len(), 5);
+    assert_eq!(nine.data, whole.entries[3].data, "nothing loads it");
+    let path = shared.path_hint.clone().unwrap();
+    assert_eq!((shared.wad.as_str(), shared.path_hash), ("ahri.wad.client", path_hash(&path)));
+    let shared = PropBin::parse(&shared.data).unwrap();
+    assert_eq!(names(&shared), hashes(&["model", "effect"]));
+    assert_eq!(shared.dependencies, [ROOT.as_bytes()]);
+    for (id, e) in m.entries[..3].iter().enumerate() {
+        let left = PropBin::parse(&e.data).unwrap();
+        assert_eq!(left.dependencies, [ROOT.as_bytes(), path.as_bytes()]);
+        assert_eq!(names(&left), hashes(&[&format!("skin{id}"), "own", "material", "defined twice"]));
+    }
+
+    // Skins that link other BINs share nothing, and neither do those that fit their slots, or one skin the
+    // mod has in two WADs.
+    let apart = skins(&|id| ["data/a.bin", "data/b.bin", "data/c.bin"][id as usize % 3]);
+    let mut m = apart.clone();
+    m.entries.remove(3);
+    share::share_objects(&mut m, &index);
+    assert_eq!(m.entries.len(), 3);
+    let mut m = loaded_mod(stock.iter().map(|p| entry("ahri.wad.client", p, &small)).collect());
+    share::share_objects(&mut m, &index);
+    assert_eq!(m.entries.len(), 3);
+    let twice = ["ahri.wad.client", "ahri.fr_fr.wad.client"].map(|wad| entry(wad, &skin_path(0), &skin(0, ROOT)));
+    let mut m = loaded_mod(twice.to_vec());
+    share::share_objects(&mut m, &index);
+    assert_eq!(m.entries.len(), 2);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The values of a mod made for an older game get the types the installed one has, found in its first skins,
+/// their animations and the BINs the mod replaces. What the game does not tell, or cannot be converted, stays.
+#[test]
+fn old_types_become_those_of_the_game() {
+    let object = |fields: Vec<(&str, BinValue)>| {
+        let fields = fields.into_iter().map(|(n, value)| BinField { name: fnv1a_32(n), value }).collect();
+        let inner = BinStruct { class_hash: 0xC1A5, fields };
+        let fields = vec![BinField { name: 7, value: BinValue::Struct(KIND_EMBED, Some(inner)) }];
+        let object = BinObject { path_hash: 1, class_hash: 0x0B1E, fields };
+        PropBin { classes: vec![0x0B1E], objects: vec![encode_object(&object).unwrap()], ..Default::default() }
+            .to_bytes()
+    };
+    let text = |t: &str| BinValue::String(t.into());
+    let file = |p: &str| BinValue::Fixed(KIND_FILE, path_hash(p).to_le_bytes().to_vec());
+    let fixed = |kind: u8, bytes: &[u8]| BinValue::Fixed(kind, bytes.to_vec());
+    let hash = |b: &[u8]| BinValue::Hash(b.to_vec());
+    let some = |v: BinValue| BinValue::Option(v.kind(), Some(Box::new(v)));
+    let list = |kind: u8, v: BinValue| BinValue::List(kind, v.kind(), vec![v.clone(), v]);
+    let map = |k: BinValue, v: BinValue| BinValue::Map(k.kind(), v.kind(), vec![(k, v)]);
+    let structure = |kind: u8| BinValue::Struct(kind, Some(BinStruct { class_hash: 0xF00, fields: Vec::new() }));
+    let material = xxhash_rust::xxh3::xxh3_64(b"a/material").to_le_bytes();
+
+    // Property, its value in an old mod, and in the game now.
+    let mut values = vec![
+        ("texture", text("A/New.tex"), file("a/new.tex")),
+        ("renamed", text("a\\stock.dds"), file("a/stock.tex")),
+        ("missing", text("a/nowhere.dds"), file("a/nowhere.dds")),
+        ("none", text(""), fixed(KIND_FILE, &[0; 8])),
+        ("material", text("A/Material"), hash(&material)),
+        ("icon", some(text("a/new.tex")), some(file("a/new.tex"))),
+        ("icons", list(KIND_LIST2, text("a/new.tex")), list(KIND_LIST, file("a/new.tex"))),
+        ("textures", map(hash(&[1; 4]), text("a/new.tex")), map(hash(&[1; 4]), file("a/new.tex"))),
+        ("flag", fixed(KIND_BOOL, &[1]), fixed(KIND_FLAG, &[1])),
+        ("kind", fixed(KIND_U32, &[200, 0, 0, 0]), fixed(KIND_U8, &[200])),
+        ("offset", fixed(KIND_I32, &[0xFE, 0xFF, 0xFF, 0xFF]), fixed(KIND_I8, &[0xFE])),
+        ("queue", fixed(KIND_LINK, &[1, 2, 3, 4]), hash(&[1, 2, 3, 4])),
+        ("struct", structure(KIND_EMBED), structure(KIND_POINTER)),
+        ("animation", text("a/new.anm"), file("a/new.anm")),
+        ("own", text("a/new.tex"), file("a/new.tex")),
+    ];
+    let of_game = |from: usize, to: usize| object(values[from..to].iter().map(|v| (v.0, v.2.clone())).collect());
+    let root = tmp_root("prepare_outdated");
+    let (skin0, animations) = ("data/characters/ahri/skins/skin0.bin", "data/characters/ahri/animations/skin0.bin");
+    let n = values.len();
+    let (first, second, third) = (of_game(0, n - 2), of_game(n - 2, n - 1), of_game(n - 1, n));
+    let stock = [(skin0, first), (animations, second), ("a/effects.bin", third), ("a/stock.tex", dxt5(32, true, 1))];
+    fake_install(&root, &[(AHRI, stock.map(|(path, data)| (path, 3, data)).to_vec())]);
+    let index = GameIndex::build(&root).unwrap();
+
+    // Not in the game, too big for its type, and a hash whose name is not known.
+    let kept = [("unknown", text("a/new.tex")), ("kind", fixed(KIND_U32, &[0, 1, 0, 0])), ("texture", hash(&[1; 4]))];
+    values.extend(kept.map(|(name, v)| (name, v.clone(), v)));
+    let skin = |now: bool| object(values.iter().map(|v| (v.0, if now { v.2.clone() } else { v.1.clone() })).collect());
+    let mut m = loaded_mod(vec![
+        entry("ahri.wad.client", "data/characters/ahri/skins/skin5.bin", &skin(false)),
+        entry("ahri.wad.client", "a/effects.bin", &skin(true)),
+        entry("ahri.wad.client", "a/new.tex", &dxt5(32, true, 2)),
+    ]);
+    // What is left is in both.
+    assert_eq!(outdated::update_types(&mut m, &index), (n, 2 * 2));
+    assert!(m.entries[0].data == skin(true));
+    assert!(m.entries[1].data == skin(true), "nothing to do");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Links to BINs that are gone are taken out, and a skin gets links to the BINs that have what it lacks now.
+#[test]
+fn skins_link_the_shared_bins_the_game_has_now() {
+    let bin = |links: &[&str], objects: &[(u32, &[u32])]| {
+        let links = links.iter().map(|l| l.as_bytes().to_vec()).collect();
+        let object = |&(path_hash, asks): &(u32, &[u32])| {
+            let link = |&o: &u32| BinValue::Fixed(KIND_LINK, o.to_le_bytes().to_vec());
+            let fields = vec![BinField {
+                name: 7,
+                value: BinValue::List(KIND_LIST, KIND_LINK, asks.iter().map(link).collect()),
+            }];
+            encode_object(&BinObject { path_hash, class_hash: 0x0B1E, fields }).unwrap()
+        };
+        let objects: Vec<Vec<u8>> = objects.iter().map(object).collect();
+        PropBin { dependencies: links, classes: vec![0x0B1E; objects.len()], objects, ..Default::default() }.to_bytes()
+    };
+    let links = |e: &ModEntry| -> HashSet<String> {
+        let links = PropBin::parse(&e.data).unwrap().dependencies;
+        links.into_iter().map(|l| String::from_utf8(l).unwrap()).collect()
+    };
+    let set = |of: &[&str]| -> HashSet<String> { of.iter().map(|l| l.to_string()).collect() };
+    let skin = |character: &str, id: u32| format!("data/characters/{character}/skins/skin{id}.bin");
+    let (skin0, skin1, fox0) = (skin("ahri", 0), skin("ahri", 1), skin("ahrifox", 0));
+    let root = tmp_root("prepare_links");
+    let stock: Vec<(&str, u8, Vec<u8>)> = vec![
+        // The game has a link that leads nowhere as well.
+        (&skin0, 3, bin(&["Data/Ahri_Skin0_Skin1_Skin2.bin", "Data/Twice.bin", "Data/Never.bin"], &[(1, &[10])])),
+        (&skin1, 3, bin(&["Data/Second.bin", "Data/Fox.bin"], &[(2, &[])])),
+        (&fox0, 3, bin(&[], &[(3, &[])])),
+        ("data/ahri_skin0_skin1_skin2.bin", 3, bin(&[], &[(10, &[11])])),
+        ("data/second.bin", 3, bin(&[], &[(11, &[99])])),
+        ("data/fox.bin", 3, bin(&[], &[(12, &[])])),
+        // One object the mod's skin has too, one nothing in the game links.
+        ("data/twice.bin", 3, bin(&[], &[(13, &[]), (1, &[])])),
+        ("data/unnamed.bin", 3, bin(&[], &[(14, &[])])),
+    ];
+    fake_install(&root, &[(AHRI, stock)]);
+    let index = GameIndex::build(&root).unwrap();
+
+    let old = ["Data/Ahri_Skin0_Skin1.bin", "Data/Never.bin", "Data/Own.bin"];
+    let whole = bin(&["Data/Second.bin"], &[(1, &[11])]);
+    let mut m = loaded_mod(vec![
+        entry("ahri.wad.client", &skin0, &bin(&old, &[(1, &[10, 13, 14, 15, 0])])),
+        entry("ahri.wad.client", "data/own.bin", &bin(&["Data/Ahri_Skin0_Skin1.bin"], &[(15, &[])])),
+        // What its champion loads is there for a companion.
+        entry("ahri.wad.client", &fox0, &bin(&[], &[(3, &[10, 12])])),
+        entry("ahri.wad.client", &skin1, &whole),
+    ]);
+    assert_eq!(links::update_links(&mut m, &index), 2 + 3);
+    let present = ["Data/Ahri_Skin0_Skin1_Skin2.bin", "Data/Second.bin"];
+    assert_eq!(links(&m.entries[0]), set(&[&old[1..], &present].concat()));
+    assert_eq!(links(&m.entries[1]), set(&[]));
+    assert_eq!(links(&m.entries[2]), set(&["Data/Fox.bin"]));
+    assert!(m.entries[3].data == whole, "nothing to do");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Files the mod names that are nowhere are counted once, whichever way they are named.
+#[test]
+fn missing_files_are_counted() {
+    let root = tmp_root("prepare_missing");
+    fake_install(&root, &[(AHRI, vec![("a/stock.tex", 3, dxt5(32, true, 1))])]);
+    let index = GameIndex::build(&root).unwrap();
+    // A texture may have the other extension; the name of an object is no file.
+    let named = ["a/stock.dds", "a/own.skn", "a/gone.skn", "Characters/Ahri/Skins/Skin0"];
+    let m = loaded_mod(vec![
+        entry("ahri.wad.client", "a/strings.bin", &bin_with_refs(&named, true)),
+        entry("ahri.wad.client", "a/hashes.bin", &bin_with_refs(&["a/stock.tex", "a/gone.skn", "a/gone.anm"], false)),
+        entry("ahri.wad.client", "a/own.skn", b"skn"),
+    ]);
+    assert_eq!(missing::missing_files(&m, &index), 2);
+    std::fs::remove_dir_all(&root).ok();
 }

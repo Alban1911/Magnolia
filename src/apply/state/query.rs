@@ -3,12 +3,12 @@
 use super::container::{read_at, sha256_bytes, wad_layout};
 use super::directives::AppliedRecord;
 use super::index::same_dir;
-use super::schema::{load_state, read_state_lenient, ActiveState, AppliedModEntry, PatchedSlotBackup};
+use super::schema::{load_state, read_state_lenient, state_file, ActiveState, AppliedModEntry, PatchedSlotBackup};
 use crate::files::norm_path;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `Some(message)` when the state file exists but cannot be read (see [`load_state`]): the GUI
 /// shows it instead of reading "no mods applied".
@@ -94,14 +94,23 @@ pub(crate) fn game_patch_notice(state_dir: &Path, current_fingerprint: &str) -> 
     ))
 }
 
-/// `Some(message)` when mods are applied but the game files do not hold them any more although the game
-/// version is the same: the Riot client repaired the game. Reads every slot the mods wrote in stock WADs
-/// and the table of contents of every mounted container.
-pub(crate) fn game_repair_notice(state_dir: &Path) -> Option<String> {
-    let st = read_state_lenient(state_dir)?;
+/// The game files the applied mods changed, with the record of these mods: when none of them was written to,
+/// the mods are where they were.
+pub(crate) fn changed_files(state_dir: &Path) -> Vec<PathBuf> {
+    let Some(st) = read_state_lenient(state_dir) else { return Vec::new() };
+    let wads = st.replaced_wads.iter().map(|rw| &rw.target_rel).chain(st.patched_slots.iter().map(|ps| &ps.target_rel));
+    let wads: BTreeSet<PathBuf> = wads.map(|rel| Path::new(&st.game_dir).join(rel)).collect();
+    std::iter::once(state_file(state_dir)).chain(wads).collect()
+}
+
+/// How many game files do not hold any more what the applied mods wrote, because the Riot client put the
+/// stock ones back. Reads every slot the mods wrote in stock WADs and the table of contents of every mounted
+/// container.
+pub(crate) fn lost_files(state_dir: &Path) -> usize {
+    let Some(st) = read_state_lenient(state_dir) else { return 0 };
     let game = Path::new(&st.game_dir);
     if !game.join("DATA").join("FINAL").is_dir() {
-        return None; // restoring says so
+        return 0; // restoring says so
     }
     let mut lost: HashSet<String> = st
         .replaced_wads
@@ -127,9 +136,7 @@ pub(crate) fn game_repair_notice(state_dir: &Path) -> Option<String> {
         .map(|(w, _)| w)
         .collect();
     lost.extend(gone);
-    (!lost.is_empty()).then(|| {
-        format!("{} game file(s) no longer hold what your mods wrote (the Riot client repaired the game): the mods are applied again on the next sync.", lost.len())
-    })
+    lost.len()
 }
 
 /// The mods another copy of Magnolia, with its state in `other`, has applied to the League folder

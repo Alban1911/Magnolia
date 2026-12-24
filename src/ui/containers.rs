@@ -5,7 +5,7 @@ use super::jobs::{run_job, trigger_reconcile};
 use super::messages::Problem;
 use super::settings::mode_universe;
 use super::state::SharedApp;
-use crate::apply::state::{game_repair_notice, read_active_mod_mounts};
+use crate::apply::state::read_active_mod_mounts;
 use crate::catalog::update::{self as catalog_update, RefreshOptions};
 use crate::catalog::Catalog;
 use crate::game::index::GameIndex;
@@ -141,15 +141,6 @@ pub(super) fn check_catalog(app: Arc<SharedApp>) {
         return;
     };
     *app.modes.lock().unwrap() = mode_universe(Some(&index));
-    // Mods the Riot client repaired away since: said before the player starts a game without them.
-    if !app.job.lock().unwrap().running && app.patch_notice.lock().unwrap().is_none() {
-        let note = game_repair_notice(&app.state_dir);
-        let job = app.job.lock().unwrap();
-        // Not when a sync started meanwhile: it writes the files that were just read.
-        if note.is_some() && !job.running && job.last_ok.is_none() {
-            *app.patch_notice.lock().unwrap() = note;
-        }
-    }
     let locale = client_locale(&index, &settings.locale);
     if let Some(why) = catalog_update::refresh_reason(&app.catalog(), index.fingerprint(), &locale, &app.state_dir) {
         // Wait for a job started meanwhile (the user may already have toggled something).
@@ -167,7 +158,9 @@ pub(super) fn check_catalog(app: Arc<SharedApp>) {
     }
     // A sync requested meanwhile (e.g. the game-mode setting changed while the patcher is on) that
     // the refresh did not run.
-    if *app.sync_pending.lock().unwrap() && *app.patcher_active.lock().unwrap() && !app.job.lock().unwrap().running {
+    // The job is asked first, and let go: jobs hold it while they look at the others.
+    let idle = !app.job.lock().unwrap().running;
+    if idle && *app.sync_pending.lock().unwrap() && *app.patcher_active.lock().unwrap() {
         trigger_reconcile(app.clone());
     }
     check_library(&app);

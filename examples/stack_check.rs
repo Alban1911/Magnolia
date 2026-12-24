@@ -87,7 +87,6 @@ fn library_mods(state_dir: &Path, ids: &[String], reduction: u8) -> Result<Vec<M
                 id: id.clone(),
                 name: m["name"].as_str().unwrap_or(id).to_string(),
                 mod_path: PathBuf::from(m["mod_path"].as_str().unwrap_or_default()),
-                skin_id: m["skin_id"].as_u64().unwrap_or(0) as u32,
                 reduction,
                 without: Vec::new(),
                 under: Vec::new(),

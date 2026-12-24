@@ -58,7 +58,6 @@ fn cond(id: &str, parts: Vec<PartConditions>) -> ModConditions {
         mod_id: id.into(),
         mod_name: id.into(),
         mod_path: PathBuf::from(format!("C:/mods/{id}.fantome")),
-        skin_id: 0,
         reduction: 0,
         without: Vec::new(),
         under: Vec::new(),
@@ -66,6 +65,7 @@ fn cond(id: &str, parts: Vec<PartConditions>) -> ModConditions {
         parts,
         locks,
         spare_used: Vec::new(),
+        repairs: Default::default(),
         warnings: Vec::new(),
     }
 }

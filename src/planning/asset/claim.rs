@@ -2,7 +2,7 @@
 //! [`super`]).
 
 use super::analysis::{FileOrigin, SkinAnalysis, SkinFile, StockSlot};
-use super::detect::{chosen_skin_bins, detect_skin_bins_with, skin_bin_path, DetectedSkinBin, MAX_PROBED_SKIN_ID};
+use super::detect::{detect_skin_bins_with, skin_bin_path, DetectedSkinBin, MAX_PROBED_SKIN_ID};
 use super::kind::classify_asset;
 use super::refs::BinRefsInfo;
 use super::with_path_locale;
@@ -19,32 +19,25 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use xxhash_rust::xxh64::xxh64;
 
-/// THE claim of a skin part: the entries of `loaded` the skin of `champion` takes for the user's
-/// stock skin `skin_id` ([`SkinAnalysis::part_entries`]), and which of them it does not install
-/// ([`SkinAnalysis::not_applied`]). `locale` is corrected to an installed one.
+/// THE claim of a skin part: the entries of `loaded` the skins of `champion` take
+/// ([`SkinAnalysis::part_entries`]), and which of them are not installed ([`SkinAnalysis::not_applied`]).
+/// `locale` is corrected to an installed one.
 pub fn skin_claim(
     loaded: &LoadedMod,
     champion: &str,
-    skin_id: u32,
     locale: &str,
     index: &GameIndex,
 ) -> Result<(Vec<usize>, Vec<usize>)> {
-    let an = analyze_skin(loaded, champion, skin_id, &client_locale(index, locale), index)?;
+    let an = analyze_skin(loaded, champion, &client_locale(index, locale), index)?;
     Ok((an.part_entries(), an.not_applied()))
 }
 
-/// Analyze the skin of `champion` in `loaded` for the user's stock skin `skin_id` (see the module
-/// docs). `locale` must be an installed locale (canonical `ll_CC`).
-pub fn analyze_skin(
-    loaded: &LoadedMod,
-    champion: &str,
-    skin_id: u32,
-    locale: &str,
-    index: &GameIndex,
-) -> Result<SkinAnalysis> {
-    let cx = Context::new(loaded, champion, skin_id, locale, index)?;
+/// Analyze the skins of `champion` in `loaded` (see the module docs). `locale` must be an installed locale
+/// (canonical `ll_CC`).
+pub fn analyze_skin(loaded: &LoadedMod, champion: &str, locale: &str, index: &GameIndex) -> Result<SkinAnalysis> {
+    let cx = Context::new(loaded, champion, locale, index)?;
     let mut claim = cx.claim();
-    let mut other_skins = cx.other_skins_files(&claim);
+    let mut absent = cx.absent_skins_files(&claim);
 
     // Files nothing in the installed result loads.
     let kept = cx.kept_stock_bins(&claim);
@@ -59,33 +52,27 @@ pub fn analyze_skin(
         // A copy in a WAD that has the path overrides that WAD's own file (left to the file-override
         // part); any other one is never loaded.
         if index.rel(&e.wad).and_then(|r| index.toc(r).ok()).is_some_and(|t| t.contains(e.path_hash)) {
-            other_skins[i] = false;
+            absent[i] = false;
         } else {
             twin_files.push(i);
         }
     }
     twin_files.sort_unstable();
 
-    let (mut alternative_skins, mut alternative_files) = (Vec::new(), Vec::new());
+    let mut absent_files = Vec::new();
     let (mut ignored_locale_entries, mut leftover_entries) = (Vec::new(), Vec::new());
     for i in 0..loaded.entries.len() {
         if claim.taken[i] || twin_files.binary_search(&i).is_ok() || unused_files.binary_search(&i).is_ok() {
             continue;
         }
-        if let Some(id) = cx.other_bins.get(&i) {
-            alternative_skins.push(*id);
-            alternative_files.push(i);
-        } else if other_skins[i] {
-            alternative_files.push(i);
+        if absent[i] {
+            absent_files.push(i);
         } else if matches!(cx.groups[i], Group::OtherLocale(_)) {
             ignored_locale_entries.push(i);
         } else {
             leftover_entries.push(i);
         }
     }
-    alternative_skins.sort_unstable();
-    alternative_skins.dedup();
-
     let live = cx.live_stock_bins(&claim);
     let names = cx.names(&claim, &live);
     let unused_names = unused_files
@@ -96,20 +83,13 @@ pub fn analyze_skin(
         })
         .collect();
     let files = cx.files(&claim, &names);
-    let main = &cx.chosen[0];
     Ok(SkinAnalysis {
-        skin_id,
-        mod_skin_id: main.skin_id,
-        chosen_entry: main.entry_index,
+        skins: cx.skins.iter().map(|b| (b.character.clone(), b.skin_id)).collect(),
         locale: locale.to_string(),
-        stock_skin_slot: cx.champion_slot(&cx.char_slots[&main.entry_index]),
         files,
         bin_refs: claim.bin_refs,
-        live_stock_bins: live.into_iter().map(|l| l.0).collect(),
-        stock_skin_deps: cx.stock_skin_deps(),
-        sub_characters: cx.chosen.iter().skip(1).map(|b| (b.character.clone(), b.skin_id)).collect(),
-        alternative_skins,
-        alternative_files,
+        absent_skins: cx.absent_skins,
+        absent_files,
         twin_files,
         unused_files,
         unused_names,
@@ -143,8 +123,6 @@ struct Context<'a> {
     index: &'a GameIndex,
     /// Lowercase name.
     champion: String,
-    /// The user's stock skin.
-    skin_id: u32,
     /// Installed locale, canonical and lowercase.
     locale: &'a str,
     loc_low: String,
@@ -152,12 +130,15 @@ struct Context<'a> {
     champ_toc: Arc<wad::Toc>,
     locale_wad_rel: Option<String>,
     loc_toc: Option<Arc<wad::Toc>>,
-    /// The skin BINs applied, one per character of the champion's WAD: the main character's first.
-    chosen: Vec<DetectedSkinBin>,
-    /// Entry of each of those -> the user's stock skin slot of its character.
-    char_slots: HashMap<usize, TocEntry>,
-    /// Entries of the champion's other skin BINs -> their skin ids.
-    other_bins: HashMap<usize, u32>,
+    /// The mod's skin BINs of the champion the game has too: the main character's first, by skin id.
+    skins: Vec<DetectedSkinBin>,
+    /// Entry of each of those -> its stock slot.
+    skin_slots: HashMap<usize, TocEntry>,
+    /// Entries of its other skin BINs, which nothing loads: those of skins the game does not have, and
+    /// second copies.
+    absent: HashSet<usize>,
+    /// How many skins the game does not have.
+    absent_skins: usize,
     /// Per entry: the WAD it is for.
     groups: Vec<Group>,
     /// Per entry: the stock entry it overrides ([`SkinFile::own_slot`]).
@@ -178,25 +159,13 @@ struct Claim {
     bin_refs: HashMap<usize, Arc<BinRefsInfo>>,
     /// Entries named through another locale ([`SkinFile::localized_refs`]).
     localized: HashMap<usize, Vec<(u64, String)>>,
-    /// Stock BINs only the mod's other skins load.
-    others: HashSet<u64>,
-    /// Every hash the other stock BINs name.
-    live_named: HashSet<u64>,
 }
 
 impl<'a> Context<'a> {
-    fn new(
-        loaded: &'a LoadedMod,
-        champion: &str,
-        skin_id: u32,
-        locale: &'a str,
-        index: &'a GameIndex,
-    ) -> Result<Context<'a>> {
+    fn new(loaded: &'a LoadedMod, champion: &str, locale: &'a str, index: &'a GameIndex) -> Result<Context<'a>> {
         let champion = champion.to_ascii_lowercase();
         let detected = detect_skin_bins_with(loaded, Some(index));
-        let chosen: Vec<DetectedSkinBin> =
-            chosen_skin_bins(&detected, &champion, skin_id).into_iter().cloned().collect();
-        if chosen.is_empty() {
+        if !detected.iter().any(|b| b.champion == champion) {
             bail!("the mod has no skin BIN for champion '{champion}'");
         }
         let champ_wad_rel = index
@@ -207,15 +176,27 @@ impl<'a> Context<'a> {
         let locale_wad_rel = index.rel(&format!("{champion}.{locale}.wad.client")).map(str::to_string);
         let champ_toc = index.toc(&champ_wad_rel)?;
         let loc_toc = locale_wad_rel.as_deref().map(|r| index.toc(r)).transpose()?;
-        let char_slots: HashMap<usize, TocEntry> = chosen
-            .iter()
-            .map(|b| Ok((b.entry_index, stock_skin_entry(b, skin_id, &champ_wad_rel, &champ_toc)?)))
-            .collect::<Result<_>>()?;
-        let other_bins = detected
-            .iter()
-            .filter(|d| d.champion == champion && !char_slots.contains_key(&d.entry_index))
-            .map(|d| (d.entry_index, d.skin_id))
-            .collect();
+        let (mut skins, mut absent): (Vec<DetectedSkinBin>, Vec<DetectedSkinBin>) = Default::default();
+        let mut skin_slots: HashMap<usize, TocEntry> = HashMap::new();
+        for b in detected.iter().filter(|b| b.champion == champion) {
+            // One BIN for each: a mod may have the same one in two WADs.
+            let is_new = skins.last().is_none_or(|s| (&s.character, s.skin_id) != (&b.character, b.skin_id));
+            match champ_toc.get(wad::path_hash(&skin_bin_path(&b.character, b.skin_id))) {
+                Some(slot) if is_new => {
+                    skin_slots.insert(b.entry_index, *slot);
+                    skins.push(b.clone());
+                }
+                _ => absent.push(b.clone()),
+            }
+        }
+        if skins.is_empty() {
+            bail!(no_such_skin(&champion, &absent, &champ_toc));
+        }
+        skins.sort_by_key(|b| b.character != champion);
+        let missing =
+            |b: &&DetectedSkinBin| !champ_toc.contains(wad::path_hash(&skin_bin_path(&b.character, b.skin_id)));
+        let absent_skins: HashSet<_> = absent.iter().filter(missing).map(|b| (&b.character, b.skin_id)).collect();
+        let absent_skins = absent_skins.len();
         let stock_bins = index.bin_refs(&champ_wad_rel)?;
 
         let loc_low = locale.to_ascii_lowercase();
@@ -223,16 +204,16 @@ impl<'a> Context<'a> {
         let mut cx = Context {
             loaded,
             index,
-            skin_id,
             locale,
             loc_low,
             champ_wad_rel,
             champ_toc,
             locale_wad_rel,
             loc_toc,
-            chosen,
-            char_slots,
-            other_bins,
+            skins,
+            skin_slots,
+            absent: absent.iter().map(|b| b.entry_index).collect(),
+            absent_skins,
             groups,
             own: Vec::new(),
             by_hash: HashMap::new(),
@@ -244,7 +225,7 @@ impl<'a> Context<'a> {
         cx.own = cx.own_slots();
         for i in 0..loaded.entries.len() {
             let may_take = cx.in_champion_wads(i) || cx.groups[i] == Group::Foreign;
-            if may_take && !cx.is_chosen(i) {
+            if may_take && !cx.is_skin(i) {
                 cx.by_hash.entry(cx.hash(i)).or_default().push(i);
             }
         }
@@ -263,8 +244,9 @@ impl<'a> Context<'a> {
         is_prop_like(&self.entry(i).data)
     }
 
-    fn is_chosen(&self, i: usize) -> bool {
-        self.char_slots.contains_key(&i)
+    /// Whether mod file `i` is one of [`Self::skins`].
+    fn is_skin(&self, i: usize) -> bool {
+        self.skin_slots.contains_key(&i)
     }
 
     fn in_champion_wads(&self, i: usize) -> bool {
@@ -288,7 +270,7 @@ impl<'a> Context<'a> {
         let (in_base, in_locale) = (hashes_of(Group::Champion), hashes_of(Group::Locale));
         (0..self.groups.len())
             .map(|i| {
-                if let Some(e) = self.char_slots.get(&i) {
+                if let Some(e) = self.skin_slots.get(&i) {
                     return Some(self.champion_slot(e));
                 }
                 let h = self.hash(i);
@@ -308,53 +290,15 @@ impl<'a> Context<'a> {
             .collect()
     }
 
-    /// Take the applied skin BINs, every file of the champion's WADs the game loads ([`Self::is_loaded`])
-    /// and everything the taken BINs reference. Files only the stock BINs of the mod's OTHER skins load
-    /// (the mod replaces those BINs, so as shipped nothing loads them) belong to those skins, which are
-    /// not applied.
+    /// Take the skin BINs, every file of the champion's WADs the game loads ([`Self::is_loaded`]) and
+    /// everything the taken BINs reference.
     fn claim(&self) -> Claim {
         let n = self.loaded.entries.len();
-        let mut queue: Vec<usize> = self.chosen.iter().map(|b| b.entry_index).collect();
-        let mut taken = vec![false; n];
-        queue.iter().for_each(|&i| taken[i] = true);
-        // The stock BINs the other skins replace. The chosen BIN of another skin id goes to the user's
-        // slot: its stock namesake is one too.
-        let other_bins: HashSet<u64> = self
-            .other_bins
-            .keys()
-            .chain(self.char_slots.keys())
-            .map(|&i| self.hash(i))
-            .filter(|h| self.stock_bin_set.contains(h) && !self.char_slots.values().any(|e| e.path_hash == *h))
-            .collect();
-        let mut c = Claim {
-            taken,
-            bin_refs: HashMap::new(),
-            localized: HashMap::new(),
-            others: other_bins.clone(),
-            live_named: self.stock_named.clone(),
-        };
-        let (mut asked, mut away): (HashSet<u64>, HashSet<u64>) = Default::default();
-        while !queue.is_empty() {
-            self.follow_references(std::mem::take(&mut queue), &mut c.taken, &mut c.bin_refs, &mut c.localized);
-            if !other_bins.is_empty() {
-                (c.others, c.live_named) = self.other_skins_bins(&other_bins, &named_by(&c.bin_refs));
-                // What a BIN of another WAD (core files, maps) names is loaded there as well.
-                let ask: HashSet<u64> = (0..n)
-                    .filter(|&i| !c.taken[i] && self.in_champion_wads(i))
-                    .map(|i| self.hash(i))
-                    .filter(|h| self.stock_named.contains(h) && !c.live_named.contains(h) && !asked.contains(h))
-                    .collect();
-                away.extend(self.named_in_other_wads(&ask));
-                asked.extend(ask);
-                c.live_named.extend(away.iter().copied());
-            }
-            for i in 0..n {
-                if !c.taken[i] && !self.other_bins.contains_key(&i) && self.is_loaded(i, &c) {
-                    c.taken[i] = true;
-                    queue.push(i);
-                }
-            }
-        }
+        let queue: Vec<usize> =
+            (0..n).filter(|&i| self.is_skin(i) || (!self.absent.contains(&i) && self.is_loaded(i))).collect();
+        let mut c = Claim { taken: vec![false; n], bin_refs: HashMap::new(), localized: HashMap::new() };
+        queue.iter().for_each(|&i| c.taken[i] = true);
+        self.follow_references(queue, &mut c.taken, &mut c.bin_refs, &mut c.localized);
         c
     }
 
@@ -364,14 +308,12 @@ impl<'a> Context<'a> {
     /// having it. An override no BIN references is left to the file-override part, where the shared
     /// skip rule applies (`overrides::OverridePlan`: written in place when it fits, else skipped with a
     /// warning).
-    fn is_loaded(&self, i: usize, c: &Claim) -> bool {
+    fn is_loaded(&self, i: usize) -> bool {
         let h = self.hash(i);
         match (&self.groups[i], &self.own[i]) {
-            (Group::Champion | Group::Locale, None) => {
-                self.stock_bins.iter().any(|b| !c.others.contains(&b.bin_path_hash) && b.names_exactly(h))
-            }
+            (Group::Champion | Group::Locale, None) => self.stock_bins.iter().any(|b| b.names_exactly(h)),
             (Group::Champion, Some(_)) => {
-                c.live_named.contains(&h) || (self.is_bin(i) && !c.others.contains(&h) && self.champ_toc.contains(h))
+                self.stock_named.contains(&h) || (self.is_bin(i) && self.champ_toc.contains(h))
             }
             // Voice-over files are referenced from the champion's BINs, directly or with another
             // locale segment (a file known only by hash cannot be checked that way: kept).
@@ -381,11 +323,9 @@ impl<'a> Context<'a> {
                     [self.loc_low.as_str(), "en_us"]
                         .iter()
                         .filter_map(|l| with_path_locale(&p, l))
-                        .any(|v| c.live_named.contains(&xxh64(v.as_bytes(), 0)))
+                        .any(|v| self.stock_named.contains(&xxh64(v.as_bytes(), 0)))
                 };
-                c.live_named.contains(&h)
-                    || (!self.stock_named.contains(&h)
-                        && self.entry(i).path_hint.as_deref().is_none_or(named_elsewhere))
+                self.stock_named.contains(&h) || self.entry(i).path_hint.as_deref().is_none_or(named_elsewhere)
             }
             _ => false,
         }
@@ -432,30 +372,6 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// The stock BINs of the champion only the mod's other (not applied) skins load, and every hash the
-    /// remaining stock BINs name. `other_bins`: the stock skin BINs the mod has another version of, not
-    /// applied; as the mod ships them nothing loads the stock ones, nor the stock BINs only they link.
-    /// `named`: what the mod's applied BINs name.
-    fn other_skins_bins(&self, other_bins: &HashSet<u64>, named: &HashSet<u64>) -> (HashSet<u64>, HashSet<u64>) {
-        let mut others: HashSet<u64> = other_bins.difference(named).copied().collect();
-        loop {
-            let mut live: HashSet<u64> = HashSet::new();
-            let mut linked: HashSet<u64> = HashSet::new();
-            for b in self.stock_bins.iter() {
-                let to = if others.contains(&b.bin_path_hash) { &mut linked } else { &mut live };
-                to.extend(b.refs.iter().copied().filter(|h| *h != b.bin_path_hash));
-            }
-            let is_new = |h: &u64| {
-                self.stock_bin_set.contains(h) && !others.contains(h) && !live.contains(h) && !named.contains(h)
-            };
-            let more: Vec<u64> = linked.into_iter().filter(is_new).collect();
-            if more.is_empty() {
-                return (others, live);
-            }
-            others.extend(more);
-        }
-    }
-
     /// The hashes of `hashes` that BINs of WADs other than the champion's name (derived names included),
     /// among the WADs of the played game modes. All of them when those cannot be searched.
     fn named_in_other_wads(&self, hashes: &HashSet<u64>) -> HashSet<u64> {
@@ -471,38 +387,26 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Per entry: taken, or only for the mod's other skins of this champion (their BINs, what only
-    /// they reference, and what only the stock BINs of those skins load).
-    fn other_skins_files(&self, c: &Claim) -> Vec<bool> {
+    /// Per entry: taken, or only for the skin BINs of `absent` (these and what only they reference).
+    fn absent_skins_files(&self, c: &Claim) -> Vec<bool> {
         let mut out = c.taken.clone();
-        let seeds: Vec<usize> = self.other_bins.keys().copied().filter(|&i| !out[i]).collect();
+        let seeds: Vec<usize> = self.absent.iter().copied().collect();
         seeds.iter().for_each(|&i| out[i] = true);
         self.follow_references(seeds, &mut out, &mut HashMap::new(), &mut HashMap::new());
-        for (i, of_others) in out.iter_mut().enumerate() {
-            let h = self.hash(i);
-            *of_others |= self.in_champion_wads(i)
-                && (c.others.contains(&h) || (self.stock_named.contains(&h) && !c.live_named.contains(&h)));
-        }
         out
     }
 
-    /// The champion's stock BINs that stay and that the game loads: not the other skins', and not
-    /// replaced by a BIN of the mod.
+    /// The champion's stock BINs that stay: not replaced by a BIN of the mod.
     fn kept_stock_bins(&self, c: &Claim) -> Vec<BinRefs<'_>> {
-        let replaced: HashSet<u64> = self
-            .char_slots
-            .values()
-            .map(|e| e.path_hash)
-            .chain(self.taken_champion_bins(c).map(|i| self.hash(i)))
-            .collect();
-        self.stock_bins
-            .iter()
-            .filter(|b| !c.others.contains(&b.bin_path_hash) && !replaced.contains(&b.bin_path_hash))
-            .collect()
+        let replaced = self.replaced_bins(c);
+        self.stock_bins.iter().filter(|b| !replaced.contains(&b.bin_path_hash)).collect()
     }
 
-    fn taken_champion_bins<'c>(&'c self, c: &'c Claim) -> impl Iterator<Item = usize> + 'c {
-        (0..c.taken.len()).filter(|&i| c.taken[i] && self.groups[i] == Group::Champion && self.is_bin(i))
+    /// The paths of the champion's WAD that get a BIN of the mod.
+    fn replaced_bins(&self, c: &Claim) -> HashSet<u64> {
+        let taken = |&i: &usize| c.taken[i] && self.groups[i] == Group::Champion && self.is_bin(i);
+        let skins = self.skin_slots.values().map(|e| e.path_hash);
+        (0..c.taken.len()).filter(taken).map(|i| self.hash(i)).chain(skins).collect()
     }
 
     /// Taken textures without a stock slot that BINs only reach through the other spelling of their
@@ -569,7 +473,7 @@ impl<'a> Context<'a> {
             .filter(|&i| {
                 let h = self.hash(i);
                 c.taken[i]
-                    && !self.is_chosen(i)
+                    && !self.is_skin(i)
                     && !twins.contains(&i)
                     && !c.localized.contains_key(&i)
                     && !self.is_bin(i)
@@ -609,18 +513,10 @@ impl<'a> Context<'a> {
         out
     }
 
-    /// Stock BINs the skin loads, sorted: closure of the taken BINs' references over stock BINs the mod
-    /// does not override. The stock BIN of the replaced skin slot is included when a taken BIN
-    /// references it under its own path (a mod skin ported from that skin links its stock BIN).
+    /// Stock BINs the skins load, sorted: closure of the taken BINs' references over stock BINs the mod
+    /// does not override.
     fn live_stock_bins(&self, c: &Claim) -> Vec<(u64, Arc<BinRefsInfo>)> {
-        let main = self.chosen[0].entry_index;
-        let mut seen: HashSet<u64> = self.taken_champion_bins(c).filter(|&i| i != main).map(|i| self.hash(i)).collect();
-        if self.hash(main) == self.char_slots[&main].path_hash {
-            seen.insert(self.hash(main));
-        }
-        // A sub-character's stock skin slot holds the mod's BIN for that character: never a live
-        // stock BIN of the skin.
-        seen.extend(self.chosen.iter().skip(1).map(|b| self.char_slots[&b.entry_index].path_hash));
+        let mut seen = self.replaced_bins(c);
         let mut frontier: Vec<u64> = named_by(&c.bin_refs).into_iter().collect();
         let mut out = Vec::new();
         while !frontier.is_empty() {
@@ -631,22 +527,6 @@ impl<'a> Context<'a> {
             out.extend(read);
         }
         out.sort_unstable_by_key(|b| b.0);
-        out
-    }
-
-    /// Dependencies of the stock skin BINs of every chosen character (for stale mod dependencies).
-    fn stock_skin_deps(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for b in &self.chosen {
-            for id in [self.skin_id, b.skin_id] {
-                let Some(info) = self.stock_refs(wad::path_hash(&skin_bin_path(&b.character, id))) else { continue };
-                for dep in &info.deps {
-                    if !out.contains(dep) {
-                        out.push(dep.clone());
-                    }
-                }
-            }
-        }
         out
     }
 
@@ -674,11 +554,11 @@ impl<'a> Context<'a> {
         names
     }
 
-    /// The taken files, the chosen skin BINs first.
+    /// The taken files, the skin BINs first.
     fn files(&self, c: &Claim, names: &HashMap<u64, String>) -> Vec<SkinFile> {
-        let chosen = self.chosen.iter().map(|b| b.entry_index);
-        let rest = (0..c.taken.len()).filter(|&i| c.taken[i] && !self.is_chosen(i));
-        chosen
+        let skins = self.skins.iter().map(|b| b.entry_index);
+        let rest = (0..c.taken.len()).filter(|&i| c.taken[i] && !self.is_skin(i));
+        skins
             .chain(rest)
             .map(|i| {
                 let e = self.entry(i);
@@ -710,29 +590,19 @@ fn named_by(infos: &HashMap<usize, Arc<BinRefsInfo>>) -> HashSet<u64> {
     infos.values().flat_map(|i| i.hashes().iter().copied()).collect()
 }
 
-/// The stock entry of the skin `skin_id` of the character of `bin`, in the champion's WAD.
-fn stock_skin_entry(
-    bin: &DetectedSkinBin,
-    skin_id: u32,
-    champ_wad_rel: &str,
-    champ_toc: &wad::Toc,
-) -> Result<TocEntry> {
-    let (champion, c) = (&bin.champion, &bin.character);
-    let path = skin_bin_path(c, skin_id);
-    if let Some(e) = champ_toc.get(wad::path_hash(&path)) {
-        return Ok(*e);
-    }
-    let ids: Vec<String> = (0..=MAX_PROBED_SKIN_ID)
-        .filter(|&i| champ_toc.contains(wad::path_hash(&skin_bin_path(c, i))))
-        .map(|i| i.to_string())
-        .collect();
-    if c == champion {
-        bail!("{champion} has no stock skin {skin_id} (installed skin ids: {})", ids.join(", "));
-    }
-    bail!(
-        "{champion} skin {skin_id}: the mod's {c} skin{}.bin has no slot to go to: {champ_wad_rel} has no {path} (installed {c} skin ids: {})",
-        bin.skin_id,
-        if ids.is_empty() { "none".to_string() } else { ids.join(", ") }
+/// Start of the refusal of a mod that is only for skins the game does not have.
+pub(crate) const NO_SUCH_SKIN: &str = "this game has no ";
+
+/// Why a mod with only the skins `absent` of `champion` cannot be installed.
+fn no_such_skin(champion: &str, absent: &[DetectedSkinBin], champ_toc: &wad::Toc) -> String {
+    let list = |ids: Vec<u32>| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    let main = |b: &&DetectedSkinBin| b.character == champion;
+    let character = absent.iter().find(main).or(absent.first()).map_or(champion, |b| b.character.as_str());
+    let ids = (0..=MAX_PROBED_SKIN_ID).filter(|&i| champ_toc.contains(wad::path_hash(&skin_bin_path(character, i))));
+    format!(
+        "{NO_SUCH_SKIN}{character} skin {} (it has: {})",
+        list(absent.iter().filter(|b| b.character == character).map(|b| b.skin_id).collect()),
+        list(ids.collect())
     )
 }
 

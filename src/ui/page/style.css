@@ -652,6 +652,14 @@ summary { cursor: pointer; }
   background: color-mix(in oklch, var(--destructive) 20%, transparent);
   border-color: color-mix(in oklch, var(--destructive) 70%, transparent);
 }
+.card-warn.repaired {
+  padding: 0 0.42rem;
+  color: var(--muted-foreground);
+  border-color: var(--border);
+  background: var(--muted);
+}
+.card-warn-pop p { margin: 0; }
+.card-warn-pop p + .card-warn-head { margin-top: 0.45rem; }
 /* Anchored to the footer (not the badge): spans the card width just above it, so it never
    runs off the window or under a neighbouring card. */
 .card-warn-pop {

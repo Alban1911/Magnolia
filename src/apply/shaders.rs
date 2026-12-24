@@ -101,7 +101,7 @@ impl PartPlanner for ShaderPart<'_> {
             }
             let names: Vec<&str> = self.shaders.iter().map(|s| s.object_path.as_str()).collect();
             return Ok(PlannedPart {
-                entry: ("shaders".to_string(), 0),
+                label: "shaders".to_string(),
                 tag: "shdr".to_string(),
                 items: Vec::new(),
                 levels: None,
@@ -159,7 +159,7 @@ impl PartPlanner for ShaderPart<'_> {
         let directives = ApplyDirectives { containers: Vec::new(), splits: Vec::new(), shaders: used_shaders };
         let summary = format!("{} custom shader(s): {}", self.shaders.len(), summary_parts.join("; "));
         Ok(PlannedPart {
-            entry: ("shaders".to_string(), 0),
+            label: "shaders".to_string(),
             tag: "shdr".to_string(),
             items: Vec::new(),
             levels: None,

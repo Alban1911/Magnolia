@@ -46,8 +46,8 @@ same publisher, installs it and opens Magnolia again. A copy that no setup insta
 - **Leave Magnolia open while you play**, minimized if you like. When it closes or Windows shuts down, it stops the patcher
   first; closed during a match, it does so after the match. After a power cut, it does so at the next start. To keep the
   mods in the game until you stop the patcher, turn off *Stop the patcher when Magnolia closes* in Settings.
-- The gear on a mod's card renames it, changes its category, shows its notes, and for skins picks the stock skin to
-  replace.
+- **A skin mod shows on the skins it was made for**: most replace the default skin of the champion, some every skin.
+- The gear on a mod's card renames it, changes its category and shows its notes.
 
 ## What to expect
 
@@ -66,13 +66,20 @@ shared pictures (at most a quarter of the older mod's files) are taken from the 
 list each one. Turn off *Lower texture quality when a mod doesn't fit* to have such a mod refused instead. Texture packs
 too large for the game are always resized to the game's own sizes.
 
+**Mods made for an older patch.** Riot changes how skin files are written, which can crash the game or remove effects.
+Magnolia repairs such a mod each time it installs it, from the files of the installed game: data whose type has changed,
+shared files that have another name now, and textures of a size graphics cards refuse. The mod file stays as it is.
+After every League update all mods are checked again. The card of such a mod says *Repaired*, or *Outdated* when something
+in it can't be repaired: look for a newer version then.
+
 **Game modes.** Mods are checked against every mode you tick: Summoner's Rift, ARAM, Arena and event modes. If a mod may
 break a mode you unticked, Magnolia warns you: stop the patcher before playing that mode. TFT runs on another engine and
 is never affected.
 
-**League updates.** A patch or a repair puts stock files back over your mods. Open Magnolia afterwards: it says so and
-checks its data again. Stop and start the patcher to put the mods back. If something looks wrong in the game, stop the
-patcher, or use *Repair* in the Riot client: it brings back the stock files.
+**The Riot client's check.** When you press *Play*, the Riot client puts the original files back, and you may have to press
+it a second time. Leave the patcher on: Magnolia notices, and puts your mods in again once the League client is open. The
+same goes for League updates. If something looks wrong in the game, stop the patcher, or use *Repair* in the Riot client:
+it brings back the stock files.
 
 ### Limits
 
@@ -80,8 +87,6 @@ patcher, or use *Repair* in the Riot client: it brings back the stock files.
   reason.
 - Only the base layer of a mod with optional layers is installed.
 - Custom shaders must include their DirectX 11 files, and there is room for about thirty.
-- A mod made for an older patch can be out of date. Magnolia reports files that no longer match the game, but can't
-  update them.
 - Some data about the game comes from the French and English clients. Other languages work, with a little less space.
 
 ## Files and network

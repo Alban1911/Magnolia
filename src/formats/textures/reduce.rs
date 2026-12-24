@@ -118,7 +118,22 @@ pub fn reduce_texture(data: &[u8], halvings: u32) -> Option<Vec<u8>> {
         return None;
     }
     let s = shape(data)?;
-    let (w, h) = reduced_size((s.w, s.h), halvings);
+    resized(data, &s, reduced_size((s.w, s.h), halvings), halvings)
+}
+
+/// A block-compressed texture (`TEX\0` or plain `DDS `, 2D) whose edges are no multiples of 4, which the
+/// GPU does not take and the game may crash on, at the next smaller size that is. `None` for any other file.
+pub fn whole_blocks(data: &[u8]) -> Option<Vec<u8>> {
+    let s = shape(data)?;
+    let (w, h) = (s.w & !3, s.h & !3);
+    if s.block.0 != 4 || (w, h) == (s.w, s.h) || w == 0 || h == 0 {
+        return None;
+    }
+    resized(data, &s, (w, h), 0)
+}
+
+/// `data`, of shape `s`, at the size `(w, h)`: about its own size after `halvings`.
+fn resized(data: &[u8], s: &Shape, (w, h): (u32, u32), halvings: u32) -> Option<Vec<u8>> {
     if w > s.w || h > s.h {
         return None;
     }

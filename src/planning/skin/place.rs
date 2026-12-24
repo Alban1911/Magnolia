@@ -96,9 +96,6 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
         at: &[Placed],
     ) -> Result<Self> {
         let mut redirects = SlotRedirects::new(fill.view.paths());
-        for (h, p) in input.extra_redirects {
-            redirects.insert_path(*h, p.clone());
-        }
         redirects.extend(&redirect_jobs(&fill, items.iter().zip(at.iter().copied())))?;
         for (it, &p) in items.iter().zip(at) {
             fill.fills[p].ref_path = redirects.map[&it.path_hash].clone();
@@ -321,7 +318,7 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
         self.stock_writes.sort_by_key(|w| (norm_path(&w.wad_rel), w.entry.off));
         self.shaders_used.sort();
         self.shaders_used.dedup();
-        let who = format!("{} skin{}", self.input.an.champion, self.input.an.skin_id);
+        let who = self.input.an.who();
         let kept = kept_original_warning(&self.skin.kept_original);
         SkinPlan {
             fills: self.fill.fills,

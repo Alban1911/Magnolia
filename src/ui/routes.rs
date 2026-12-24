@@ -192,11 +192,7 @@ fn toggle(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
 }
 
 fn edit(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
-    if edit_mod(app, body).map_err(invalid)? {
-        trigger_reconcile(app.clone());
-    } else if body.get("skin_id").is_some() {
-        check_library(app);
-    }
+    edit_mod(app, body).map_err(invalid)?;
     Ok(page_state(app))
 }
 

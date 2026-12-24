@@ -4,6 +4,7 @@ use super::OpenMod;
 use crate::files::norm_path;
 use crate::formats::mod_reader::LoadedMod;
 use crate::formats::wad::path_hash;
+use crate::planning::asset::skin_bin_path;
 use crate::planning::classify::PartKind;
 use crate::planning::stack_solver::env::StackEnv;
 use crate::planning::stack_solver::join::{is_picture, picture_hashes};
@@ -27,9 +28,9 @@ pub(super) fn loose_files(loaded: &LoadedMod) -> HashMap<u64, LooseFile> {
 }
 
 impl OpenMod {
-    /// Exact locks: every `stock_writes` entry of every part, plus (always) the stock skin BIN slot of
-    /// each skin part and every installed WAD holding a `game_data.yaml` target. `follows`: see
-    /// [`PlannedPart::follows`].
+    /// Exact locks: every `stock_writes` entry of every part, plus (always) the stock slot of every
+    /// skin the mod has for a champion and every installed WAD holding a `game_data.yaml` target.
+    /// `follows`: see [`PlannedPart::follows`].
     pub(super) fn locks(
         &self,
         parts: &[PartConditions],
@@ -47,12 +48,17 @@ impl OpenMod {
                 raw.push((norm_path(wad), *h, label.clone()));
             }
             if let PartKind::Skin { champion } = &pc.kind {
-                let path = format!("data/characters/{champion}/skins/skin{}.bin", self.desc.skin_id);
-                let h = path_hash(&path);
-                names.entry(h).or_insert(path);
-                if let Some(rel) = index.rel(&format!("{champion}.wad.client")) {
-                    skins.insert((norm_path(rel), h));
-                    raw.push((norm_path(rel), h, label.clone()));
+                let Some(rel) = index.rel(&format!("{champion}.wad.client")) else { continue };
+                let toc = index.toc(rel)?;
+                for path in
+                    self.skins.iter().filter(|b| b.character == *champion).map(|b| skin_bin_path(champion, b.skin_id))
+                {
+                    let h = path_hash(&path);
+                    if toc.contains(h) {
+                        names.entry(h).or_insert(path);
+                        skins.insert((norm_path(rel), h));
+                        raw.push((norm_path(rel), h, label.clone()));
+                    }
                 }
             }
             if matches!(pc.kind, PartKind::MapGameData | PartKind::UiGameData) {

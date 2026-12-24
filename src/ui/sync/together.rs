@@ -3,7 +3,6 @@
 use super::Sync;
 use crate::files::norm_path;
 use crate::log;
-use crate::planning::classify::PartKind;
 use crate::planning::stack_solver::clash::{beside, Beside};
 use crate::planning::stack_solver::pool::is_size_refusal;
 use crate::planning::stack_solver::reduce::{lowest_step, Refusal};
@@ -27,12 +26,6 @@ pub(super) struct Want {
 impl Want {
     fn mods(&self) -> impl Iterator<Item = &LibraryMod> {
         std::iter::once(&self.m).chain(&self.under)
-    }
-
-    /// The skin slot its skin parts replace, when it has any.
-    fn skin_slot(&self) -> Option<u32> {
-        let skin = self.c.parts.iter().any(|p| matches!(p.kind, PartKind::Skin { .. }));
-        skin.then_some(self.c.skin_id)
     }
 }
 
@@ -101,12 +94,6 @@ impl Sync<'_> {
         mods.sort_by_key(|m| std::cmp::Reverse(turned_on(m)));
         let under = mods.split_off(1);
         let m = mods.remove(0);
-        let mut slots: Vec<u32> = parts.iter().filter_map(|w| w.skin_slot()).collect();
-        slots.sort_unstable();
-        slots.dedup();
-        if slots.len() > 1 {
-            bail!("their skins replace different ones");
-        }
         let mut without: Vec<u64> = parts.iter().flat_map(|w| w.c.without.iter().copied()).chain(files).collect();
         without.sort_unstable();
         without.dedup();
@@ -114,7 +101,6 @@ impl Sync<'_> {
             id: m.id.clone(),
             name: m.name.clone(),
             mod_path: PathBuf::from(&m.mod_path),
-            skin_id: slots.first().copied().unwrap_or(m.skin_id),
             // They need no less room than each of them.
             reduction: parts.iter().map(|w| w.c.reduction).max().unwrap_or(0),
             without,

@@ -60,16 +60,16 @@ pub(super) fn parse_path(text: &str) -> Result<Vec<Segment>> {
 
 /// The type of a property.
 #[derive(Debug, Clone)]
-pub(super) struct Shape {
-    pub(super) kind: u8,
+pub struct Shape {
+    pub kind: u8,
     /// Kind of the items of a list or an option, or of the values of a map.
-    pub(super) item: Option<u8>,
+    pub item: Option<u8>,
     /// Kind of the keys of a map.
-    pub(super) key: Option<u8>,
+    pub key: Option<u8>,
     /// Bytes of a hash value, or of the hashes in `item`: 4 or 8.
-    pub(super) width: usize,
+    pub width: usize,
     /// Bytes of the hashes in `key`.
-    pub(super) key_width: usize,
+    pub key_width: usize,
     pub(super) embed_class: Option<u32>,
     /// The value the type was read from: a new struct starts as a copy of the old one.
     pub(super) template: Option<BinValue>,
@@ -91,6 +91,11 @@ pub struct ClassSchema {
 impl ClassSchema {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The type of a property of a class.
+    pub fn shape(&self, class: u32, property: u32) -> Option<&Shape> {
+        self.fields.get(&(class, property))
     }
 
     pub fn harvest_bin(&mut self, bin_bytes: &[u8]) {
@@ -230,6 +235,19 @@ impl Shape {
 
     pub(super) fn of(v: &BinValue) -> Self {
         Self { template: Some(v.clone()), ..Self::type_only(v) }
+    }
+
+    /// Whether `v` has this type. What an empty container could hold does not matter.
+    pub fn is_of(&self, v: &BinValue) -> bool {
+        let of = Self::type_only(v);
+        let empty = match v {
+            BinValue::List(_, _, items) => items.is_empty(),
+            BinValue::Option(_, item) => item.is_none(),
+            BinValue::Map(_, _, pairs) => pairs.is_empty(),
+            _ => false,
+        };
+        self.kind == of.kind
+            && (empty || self.same_kinds(&of) && self.width == of.width && self.key_width == of.key_width)
     }
 
     /// Whether values of this type hold items of another one.

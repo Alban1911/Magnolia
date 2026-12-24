@@ -10,7 +10,7 @@ mod common;
 use anyhow::{bail, Context, Result};
 use common::Install;
 use magnolia::formats::mod_reader::load_mod;
-use magnolia::planning::classify::{classify_mod, default_skin_id};
+use magnolia::planning::classify::classify_mod;
 use magnolia::planning::stack_solver::env::StackEnv;
 use magnolia::planning::stack_solver::lab::{apply_stack, solve_least_reduced, MAX_REDUCTION};
 use magnolia::planning::stack_solver::{check_sizes, conditions_in, ModDescriptor};
@@ -95,8 +95,6 @@ fn descriptor(files: &str, install: &Install) -> Result<ModDescriptor> {
         id: mod_path.to_string_lossy().into_owned(),
         name: loaded.meta.name,
         mod_path,
-        // The app does this when the mod is added to the library.
-        skin_id: default_skin_id(&parts.skin_bins).unwrap_or(0),
         under: files.collect(),
         ..ModDescriptor::default()
     })

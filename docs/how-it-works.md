@@ -80,6 +80,16 @@ file, stops the installation.
   replaces there, and the font settings follow.
 - **Custom shaders** (DirectX 11) go into unused TFT shaders of the same kind, and the mod's shader definitions name
   those. One that an installed mod or a League file uses is never overwritten.
+- **Mods for many skins.** Every skin BIN of a mod goes to the skin it was made for. A mod that looks the same on all
+  skins of a champion has nearly the same BIN for each, too large for most of their slots. What they have in common goes
+  into one BIN that all of them link, as in the game's own skins, and what is left is small.
+- **Mods made for an older patch.** A BIN says the type of each value. The game skips a value whose type is not the one
+  it expects, and a skin without its animation files crashes it. Magnolia learns the types from the installed game's own
+  BINs (each field has the same one everywhere) and converts what the mod has with another: mostly file names, which are
+  hashes now.
+- **Renamed shared BINs.** The game keeps what several skins have in common in a BIN named after all of them, so a new
+  skin gives it another name. Links to a BIN that is gone are removed. A skin that then asks for an object nothing loads
+  gets a link to the BIN of its champion that has it now.
 - **Copies in map WADs.** Map WADs hold copies of champion files. They are changed together.
 - **Edited BINs.** When a `game_data.yaml` edits a map BIN that also names a file that moves, the edited BIN is treated like
   a file of the mod.
@@ -110,7 +120,7 @@ container that can't be used. *Also search newer patches* looks for more candida
 
 ## Several mods
 
-Each mod is split into parts: one per champion skin (with the character's companions, such as Tibbers), one for its
+Each mod is split into parts: one per champion (its skins, with the character's companions, such as Tibbers), one for its
 `game_data.yaml`, one for its shaders, and one for all other files.
 
 1. Each mod is planned alone. One that can't be installed is left out.
@@ -143,6 +153,12 @@ Each part is written in this order:
 
 After a crash, the next start can therefore restore everything. A backup is only written back over exactly what Magnolia
 wrote (SHA-256): files that a League update replaced meanwhile are left alone.
+
+The Riot client compares the game with its list of files when the user presses *Play*, and the League client does it once
+more, some ten seconds after it opened. Both put stock files back over the mods. While the patcher is on, Magnolia looks
+every two seconds whether the files it changed were written to. If they no longer hold the mods, the page says so, and the
+mods are written again once the League client's log says that it is done. Sooner, they would only be taken out again.
+If a match starts first, they wait for its end.
 
 Closing Magnolia restores everything too, unless the user turned that off. The window is gone at once and the program ends
 once the files are back, which waits for the end of a match. When Windows shuts down, Magnolia asks it to wait, and is

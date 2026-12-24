@@ -1,6 +1,7 @@
 //! The state of the app as the page gets it.
 
 use super::library::LibraryMod;
+use super::repair::Missing;
 use super::state::SharedApp;
 use crate::apply::state::{read_mods_in_game, read_skipped_files, state_problem, AppliedModEntry};
 use crate::files::norm_path;
@@ -23,13 +24,19 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
     let mods = app.mods.lock().unwrap().clone();
     let settings = app.settings.lock().unwrap().clone();
     let job = app.job.lock().unwrap().clone();
-    let active = read_mods_in_game(&app.state_dir);
+    let missing = *app.missing.lock().unwrap();
+    let playing = app.league_running_cached();
+    let active = match missing {
+        Some(Missing::TakenOut) => Vec::new(), // whatever the record says
+        _ => read_mods_in_game(&app.state_dir),
+    };
     let is_applied = |m: &LibraryMod| active.iter().any(|a| active_entry_matches(a, m));
     // Files each applied mod was applied without (deliberately skipped, see `ApplyOutcome::skipped`).
     let skipped = read_skipped_files(&app.state_dir);
     // Condensed apply notes of each applied mod (shown on its card, not in the global banner).
     let mod_notes = app.mod_notes.lock().unwrap().clone();
     let refused = app.refused.lock().unwrap().clone();
+    let outdated = app.outdated.lock().unwrap().clone();
 
     let mods_json: Vec<Value> = mods
         .iter()
@@ -42,8 +49,6 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
                 "version": m.version,
                 "category": m.category,
                 "champion": m.champion,
-                "skin_id": m.skin_id,
-                "shipped_skins": m.shipped_skins,
                 "file_size": m.file_size,
                 "has_thumb": m.thumb_file.is_some() || m.champion.is_some(),
                 "enabled": m.enabled,
@@ -57,6 +62,7 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
                 "notes": notes.minor,
                 // Why it can't be installed, when that is known.
                 "refused": refused.get(&m.id).filter(|_| !is_applied(m)),
+                "outdated": outdated.get(&m.id),
             })
         })
         .collect();
@@ -112,8 +118,8 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
         "unsafe_modes": unsafe_modes,
         "active_count": active.len(),
         "patcher_active": *app.patcher_active.lock().unwrap(),
-        "league_running": app.league_running_cached(),
-        "patch_notice": *app.patch_notice.lock().unwrap(),
+        "league_running": playing,
+        "patch_notice": missing.map(|m| m.said(playing).to_string()).or_else(|| app.patch_notice.lock().unwrap().clone()),
         // A damaged record of the applied mods: shown instead of reading "nothing applied".
         "state_error": state_problem(&app.state_dir),
         "job": job,

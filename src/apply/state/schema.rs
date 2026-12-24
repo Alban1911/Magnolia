@@ -167,6 +167,8 @@ pub(crate) struct AppliedModEntry {
     /// Display label only (a champion name, or a part label such as "UI/HUD"); joined with " + " when
     /// several parts were applied. Never use it to decide anything.
     pub champion: String,
+    /// See `AppliedRecord::skin_id`.
+    #[serde(default)]
     pub skin_id: u32,
 }
 
@@ -234,6 +236,8 @@ pub(crate) struct ActiveState {
     pub(crate) mod_name: String,
     pub(crate) mod_path: String,
     pub(crate) champion: String,
+    /// See `AppliedRecord::skin_id`.
+    #[serde(default)]
     pub(crate) skin_id: u32,
     pub(crate) game_dir: String,
     #[serde(default)]

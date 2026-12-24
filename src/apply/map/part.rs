@@ -101,7 +101,7 @@ impl PartPlanner for MapPart<'_> {
             format!("{}: {} in-place write(s), {} split BIN(s)", plan.label, plan.in_place.len(), plan.splits.len());
         let (conts, dirs) = (view.conts.clone(), directives.clone());
         Ok(PlannedPart {
-            entry: (plan.label.clone(), 0),
+            label: plan.label.clone(),
             tag: "map".to_string(),
             items: self
                 .addons

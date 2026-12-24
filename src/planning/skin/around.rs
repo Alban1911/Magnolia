@@ -61,8 +61,7 @@ fn is_stuck(input: &PlanInput, job: &BinJob, targets: &HashSet<u64>) -> Result<b
         return Ok(false);
     }
     let data = job.data.bytes(input.loaded);
-    let follows = |h: &u64| targets.contains(h) || input.extra_redirects.contains_key(h);
-    Ok(BinRefsInfo::of(data).hashes().iter().any(follows)
+    Ok(BinRefsInfo::of(data).hashes().iter().any(|h| targets.contains(h))
         || !(input.index.readers().holds(&own.wad_rel, &own.entry, data)
             || fit::fit_slot(data, SlotDims::from(&own.entry)).is_ok()))
 }
@@ -71,7 +70,7 @@ fn is_stuck(input: &PlanInput, job: &BinJob, targets: &HashSet<u64>) -> Result<b
 /// characters it can be of are those its own text names (it links the BIN of its character) and the
 /// companions of the mod.
 fn companion_of(input: &PlanInput, job: &BinJob) -> Option<(String, u32)> {
-    let mut characters: BTreeSet<String> = input.an.sub_characters.iter().map(|(c, _)| c.clone()).collect();
+    let mut characters: BTreeSet<String> = input.an.skins.iter().map(|(c, _)| c.clone()).collect();
     path_strings(job.data.bytes(input.loaded)).for_each(|s| characters_in(s, &mut characters));
     characters.remove(&input.an.champion);
     characters

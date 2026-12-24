@@ -220,7 +220,7 @@ impl<'a> Applier<'a> {
             .collect();
         let record = AppliedRecord {
             applier: APPLIER_VERSION,
-            skin_id: open.desc.skin_id,
+            skin_id: 0,
             reduction: open.desc.reduction,
             locale: self.locale.clone(),
             content: open.content.clone(),

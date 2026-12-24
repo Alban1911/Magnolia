@@ -47,8 +47,7 @@ pub struct SkinFile {
     pub origin: FileOrigin,
     /// The stock entry this file overrides (written in place there if it fits), in its own WAD, or
     /// in the champion's other one (base or locale: loaded in the same games) when only that one
-    /// has the path. For the chosen skin BIN: the user's stock `skin{skin_id}.bin`, whatever the
-    /// mod's BIN is called.
+    /// has the path. For a skin BIN: the stock one of that skin, in whatever WAD the mod has it.
     pub own_slot: Option<StockSlot>,
     /// BIN references naming this file through a locale-substituted spelling (old-patch layout,
     /// see the module docs): `(hash, string)` as written in the BIN.
@@ -60,39 +59,23 @@ pub struct SkinFile {
 pub struct SkinAnalysis {
     /// Lowercase champion name.
     pub champion: String,
-    /// The user's stock skin slot that receives the mod's skin.
-    pub skin_id: u32,
-    /// Skin id of the mod BIN chosen for it.
-    pub mod_skin_id: u32,
-    /// `LoadedMod::entries` index of that BIN.
-    pub chosen_entry: usize,
+    /// The skins the mod has a BIN for, `(character, skin id)`: those of the champion first, then those of
+    /// its sub-characters (Zed's `zedshadow`, Annie's `annietibbers`, ...).
+    pub skins: Vec<(String, u32)>,
     /// Installed locale used (canonical `ll_CC`).
     pub locale: String,
     /// Game-relative path of `<champ>.wad.client`.
     pub champ_wad_rel: String,
     /// Game-relative path of `<champ>.<locale>.wad.client`, if installed.
     pub locale_wad_rel: Option<String>,
-    /// Stock `data/characters/<champ>/skins/skin{skin_id}.bin`.
-    pub stock_skin_slot: StockSlot,
-    /// Claimed files, the chosen skin BIN first.
+    /// Claimed files, the skin BINs first.
     pub files: Vec<SkinFile>,
     /// References of every claimed BIN, by entry index.
     pub bin_refs: HashMap<usize, Arc<BinRefsInfo>>,
-    /// Stock BINs of the champion WAD the skin loads (reference closure of the claimed BINs,
-    /// minus BINs the mod overrides and the replaced skin slot).
-    pub live_stock_bins: Vec<u64>,
-    /// Dependencies of the live stock skin BINs that a stale mod dependency may be matched to
-    /// (stock `skin{skin_id}.bin` and stock `skin{mod_skin_id}.bin`).
-    pub stock_skin_deps: Vec<String>,
-    /// The mod's sub-character skin BINs applied with the skin (Zed's `zedshadow`, Annie's
-    /// `annietibbers`, ...): `(character, mod skin id)`, each written into the stock
-    /// `data/characters/<character>/skins/skin{skin_id}.bin` of the champion WAD (its `own_slot`).
-    pub sub_characters: Vec<(String, u32)>,
-    /// Skin ids of the mod's other skin BINs for this champion (not applied).
-    pub alternative_skins: Vec<u32>,
-    /// Entries of those other skins: their skin BINs, the files only they reference, and the files
-    /// only the stock BINs they replace reference (not applied; the user picks the skin id).
-    pub alternative_files: Vec<usize>,
+    /// How many skins the mod has that the game does not.
+    pub absent_skins: usize,
+    /// Entries only for those: their skin BINs and the files only they reference (not applied).
+    pub absent_files: Vec<usize>,
     /// Entries nothing in the installed result loads, not applied: a texture the mod ships under
     /// both spellings (`.dds` and `.tex`) while every BIN names the other one, which is applied; a
     /// second copy of a path in another WAD (which does not have it) while the champion's WADs,
@@ -136,8 +119,8 @@ impl SkinAnalysis {
     }
 
     /// Every mod entry this part takes (indices into `LoadedMod::entries`, sorted): the files it
-    /// places, the other skins it deliberately does not apply and the files for other client
-    /// languages. THE claim of the skin part (`classify::split_mod`).
+    /// places, those of skins the game does not have and those for other client languages. THE claim of
+    /// the skin part (`classify::split_mod`).
     pub fn part_entries(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.files.iter().map(|f| f.entry).chain(self.not_applied()).collect();
         v.sort_unstable();
@@ -148,52 +131,37 @@ impl SkinAnalysis {
     /// The entries this part takes and does not place (their references are no reason to install
     /// anything).
     pub fn not_applied(&self) -> Vec<usize> {
-        [&self.alternative_files, &self.twin_files, &self.unused_files, &self.ignored_locale_entries]
+        [&self.absent_files, &self.twin_files, &self.unused_files, &self.ignored_locale_entries]
             .into_iter()
             .flatten()
             .copied()
             .collect()
     }
 
+    /// `<champion> skin<N>`, or `<champion> skin` for several.
+    pub fn who(&self) -> String {
+        let mut own = self.skins.iter().filter(|(character, _)| *character == self.champion);
+        match (own.next(), own.next()) {
+            (Some((_, id)), None) => format!("{} skin{id}", self.champion),
+            _ => format!("{} skin", self.champion),
+        }
+    }
+
     /// Non-fatal notes for the user (what the skin part deliberately does not apply).
     pub fn notes(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if self.mod_skin_id != self.skin_id {
-            out.push(format!(
-                "{} skin{}: the mod has no skin{}.bin, its skin{}.bin is applied to your skin {}",
-                self.champion, self.skin_id, self.skin_id, self.mod_skin_id, self.skin_id
-            ));
-        }
-        for (c, id) in self.sub_characters.iter().filter(|(_, id)| *id != self.skin_id) {
-            out.push(format!(
-                "{} skin{}: the mod's {c} skin{id}.bin is applied to {c} skin {}",
-                self.champion, self.skin_id, self.skin_id
-            ));
-        }
-        if !self.alternative_skins.is_empty() {
-            let ids: Vec<String> = self.alternative_skins.iter().map(|i| i.to_string()).collect();
-            out.push(format!(
-                "{} skin{}: the mod also has skin BINs for skin(s) {} ({} file(s) with what only they use); only skin{}.bin is applied (choose another skin id to use another one)",
-                self.champion,
-                self.skin_id,
-                ids.join(", "),
-                self.alternative_files.len(),
-                self.mod_skin_id
-            ));
+        let (who, mut out) = (self.who(), Vec::new());
+        if self.absent_skins > 0 {
+            out.push(format!("{who}: {} of its skins are not in this game version", self.absent_skins));
         }
         if !self.twin_files.is_empty() {
             out.push(format!(
-                "{} skin{}: {} file(s) are in the mod twice (as .dds and .tex, or in two WADs); the one the mod's files load is used",
-                self.champion,
-                self.skin_id,
+                "{who}: {} file(s) are in the mod twice (as .dds and .tex, or in two WADs); the one the mod's files load is used",
                 self.twin_files.len()
             ));
         }
         if !self.unused_files.is_empty() {
             out.push(format!(
-                "{} skin{}: {} file(s) not installed: only stock files this mod replaces use them, and they are too big for their stock slot: {}{}",
-                self.champion,
-                self.skin_id,
+                "{who}: {} file(s) not installed: only stock files this mod replaces use them, and they are too big for their stock slot: {}{}",
                 self.unused_files.len(),
                 self.unused_names.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
                 if self.unused_files.len() > 5 { format!(" (+{} more)", self.unused_files.len() - 5) } else { String::new() }
@@ -201,9 +169,7 @@ impl SkinAnalysis {
         }
         if !self.ignored_locale_entries.is_empty() {
             out.push(format!(
-                "{} skin{}: {} file(s) for other client languages are not applicable to this {} client",
-                self.champion,
-                self.skin_id,
+                "{who}: {} file(s) for other client languages are not applicable to this {} client",
                 self.ignored_locale_entries.len(),
                 self.locale
             ));

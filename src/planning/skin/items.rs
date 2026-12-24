@@ -183,37 +183,17 @@ fn sort_files(input: &PlanInput, facts: &[Compared]) -> Sorted {
     out
 }
 
-/// The claimed mod BINs, and a copy of the stock skin BIN they link to, if they do.
+/// The claimed mod BINs.
 fn mod_bins(input: &PlanInput) -> Vec<BinJob> {
-    let an = input.an;
-    let mut bins: Vec<BinJob> = Vec::new();
-    for f in an.files.iter().filter(|f| f.is_bin) {
-        let label = input.label(f.path_hash);
-        bins.push(BinJob {
-            data: Payload::Mod(f.entry),
-            path_hash: f.path_hash,
-            own: f.own_slot.clone(),
-            stock: false,
-            label: if f.entry == an.chosen_entry { format!("{label} (as skin{}.bin)", an.skin_id) } else { label },
-        });
-    }
-    // The mod's skin BIN replaces the stock BIN of the user's skin slot. If a claimed BIN links
-    // that stock BIN by its own path (a mod skin ported from that skin), keep a hosted copy of
-    // the stock BIN and point those references at it: otherwise they would resolve to our stub.
-    let slot = &an.stock_skin_slot;
-    let stock_hash = slot.entry.path_hash;
-    if input.loaded.entries[an.chosen_entry].path_hash != stock_hash && an.live_stock_bins.contains(&stock_hash) {
-        if let Some(data) = stock_bin(input.index, &slot.wad_rel, &slot.entry) {
-            bins.push(BinJob {
-                data: Payload::Bytes(data),
-                path_hash: stock_hash,
-                own: None,
-                stock: true,
-                label: format!("{} (stock copy linked by the mod)", input.label(stock_hash)),
-            });
-        }
-    }
-    bins
+    let bins = input.an.files.iter().filter(|f| f.is_bin);
+    bins.map(|f| BinJob {
+        data: Payload::Mod(f.entry),
+        path_hash: f.path_hash,
+        own: f.own_slot.clone(),
+        stock: false,
+        label: input.label(f.path_hash),
+    })
+    .collect()
 }
 
 /// `(WAD, path hash)` of the stock slots of `bins`.

@@ -68,8 +68,8 @@ pub(crate) struct PreparedPart {
 
 /// See [`PartPlanner::plan`].
 pub(crate) struct PlannedPart<'p> {
-    /// Display label and skin id for the list of applied mods.
-    pub(crate) entry: (String, u32),
+    /// Display label for the list of applied mods.
+    pub(crate) label: String,
     /// Short name used in backup and container file names.
     pub(crate) tag: String,
     /// Every payload that needs a container slot, for the solver.

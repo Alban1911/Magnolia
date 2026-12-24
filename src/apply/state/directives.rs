@@ -71,13 +71,14 @@ impl ModDirectives {
 /// Version of what is written for given directives, part of every [`AppliedRecord`]: a mod applied
 /// by another version is applied again at the next sync. Bump it when the files written for the same
 /// mod and directives change.
-pub(super) const APPLIER_VERSION: u32 = 7;
+pub(super) const APPLIER_VERSION: u32 = 9;
 
 /// How one mod was applied, recorded per mod in the state. The GUI re-applies a mod only when the
 /// record is not current any more ([`AppliedRecord::is_current`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AppliedRecord {
-    /// The stock skin slot its skin parts replace (`ModDescriptor::skin_id`).
+    /// Not used any more: versions up to 1.1 cannot read a state without it.
+    #[serde(default)]
     pub skin_id: u32,
     pub locale: String,
     /// Normalized directives of the parts as they were applied.
@@ -103,14 +104,11 @@ pub(crate) struct AppliedRecord {
 }
 
 impl AppliedRecord {
-    /// Whether the mod may stay as it is: applied by this version, for the same stock skin and
-    /// locale, from the archive as it is now (records from before content identities were recorded
-    /// match any content). Which slots it holds does not matter: they are as good as any.
-    pub fn is_current(&self, skin_id: u32, locale: &str, content: &str) -> bool {
-        self.applier == APPLIER_VERSION
-            && self.skin_id == skin_id
-            && self.locale == locale
-            && (self.content.is_empty() || self.content == content)
+    /// Whether the mod may stay as it is: applied by this version, for the same locale, from the archive as
+    /// it is now (records from before content identities were recorded match any content). Which slots it
+    /// holds does not matter: they are as good as any.
+    pub fn is_current(&self, locale: &str, content: &str) -> bool {
+        self.applier == APPLIER_VERSION && self.locale == locale && (self.content.is_empty() || self.content == content)
     }
 }
 

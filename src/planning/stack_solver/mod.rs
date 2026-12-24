@@ -22,6 +22,7 @@
 
 use crate::apply::state::{mod_content_id, ApplyDirectives, ModDirectives, PartDirectives, PartRequirements};
 use crate::planning::classify::PartKind;
+use crate::planning::prepare::Repairs;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -49,8 +50,6 @@ pub struct ModDescriptor {
     pub id: String,
     pub name: String,
     pub mod_path: PathBuf,
-    /// Stock skin slot the mod's skin parts replace.
-    pub skin_id: u32,
     /// Quality-reduction step the mod's files are prepared with (`planning::prepare`; 0 = none).
     pub reduction: u8,
     /// Files of the mod (path hashes, sorted) it goes without: another mod of the stack brings its own
@@ -128,7 +127,6 @@ pub struct ModConditions {
     pub mod_id: String,
     pub mod_name: String,
     pub mod_path: PathBuf,
-    pub skin_id: u32,
     /// Quality-reduction step the mod's files are prepared with (`planning::prepare`; 0 = none).
     #[serde(default)]
     pub reduction: u8,
@@ -149,6 +147,9 @@ pub struct ModConditions {
     /// files of the TFT shaders it uses (`own_shader::used_by`): no file of the stack goes there.
     #[serde(default)]
     pub spare_used: Vec<u64>,
+    /// What was old about it.
+    #[serde(default)]
+    pub repairs: Repairs,
     /// Non-fatal notes from the parts (deduplicated).
     pub warnings: Vec<String>,
 }
@@ -160,7 +161,6 @@ impl ModConditions {
             id: self.mod_id.clone(),
             name: self.mod_name.clone(),
             mod_path: self.mod_path.clone(),
-            skin_id: self.skin_id,
             reduction: self.reduction,
             without: self.without.clone(),
             under: self.under.clone(),

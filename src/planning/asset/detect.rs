@@ -195,20 +195,3 @@ fn skin_owner(character: &str, skin_id: u32, mod_wad: &str, index: Option<&GameI
     }
     Some(mod_stem.unwrap_or_else(|| character.to_string()))
 }
-
-/// One mod skin BIN per character of `champion`'s part, for the user's stock skin `skin_id`: the
-/// character's `skin{skin_id}.bin` if the mod has it, else its lowest skin id. The main
-/// character first, then the sub-characters by name.
-pub fn chosen_skin_bins<'a>(bins: &'a [DetectedSkinBin], champion: &str, skin_id: u32) -> Vec<&'a DetectedSkinBin> {
-    let mut chars: Vec<&str> = bins.iter().filter(|b| b.champion == champion).map(|b| b.character.as_str()).collect();
-    chars.sort_by_key(|c| (*c != champion, *c));
-    chars.dedup();
-    chars
-        .into_iter()
-        .filter_map(|c| {
-            let mut mine = bins.iter().filter(|b| b.champion == champion && b.character == c);
-            let lowest = mine.clone().next()?;
-            Some(mine.find(|b| b.skin_id == skin_id).unwrap_or(lowest))
-        })
-        .collect()
-}

@@ -338,7 +338,6 @@ mod tests {
             mod_id: d.id.clone(),
             mod_name: d.name.clone(),
             mod_path: d.mod_path.clone(),
-            skin_id: 0,
             reduction: d.reduction,
             without: Vec::new(),
             under: Vec::new(),
@@ -346,6 +345,7 @@ mod tests {
             parts: Vec::new(),
             locks: Vec::new(),
             spare_used: Vec::new(),
+            repairs: Default::default(),
             warnings: Vec::new(),
         }
     }

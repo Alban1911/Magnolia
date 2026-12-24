@@ -2,7 +2,7 @@
 //! remembered between starts.
 
 use super::library::LibraryMod;
-use super::messages::cannot_install;
+use super::messages::{cannot_install, outdated};
 use super::settings::UiSettings;
 use super::state::SharedApp;
 use crate::apply::state::{is_league_running, pristine_index};
@@ -22,7 +22,7 @@ use std::thread;
 
 /// Version of what `conditions_cache.json` holds, part of every key in it. Raise it when planning records
 /// something else about a mod without a new version of the package: every mod is then looked at again.
-const CONDITIONS_CACHE_VERSION: u32 = 21;
+const CONDITIONS_CACHE_VERSION: u32 = 24;
 
 /// What looking at a mod told, remembered between starts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,10 +91,9 @@ impl SharedApp {
         let without: String = d.without.iter().map(|h| format!(" without {h:016x}")).collect();
         let under: String = d.under.iter().map(|p| under_mark(&p.to_string_lossy())).collect();
         format!(
-            "{}|{}|{}|{locale}|reduction {}{without}{under}|{env_key}",
+            "{}|{}|{locale}|reduction {}{without}{under}|{env_key}",
             d.mod_path.display(),
             d.content_id(),
-            d.skin_id,
             d.reduction
         )
     }
@@ -130,6 +129,20 @@ impl SharedApp {
         result
     }
 
+    /// How many files the mod `id` counted on were missing when it was first looked at; `now` when that is now.
+    pub(super) fn missing_at_first(&self, id: &str, now: usize) -> usize {
+        let mut mods = self.mods.lock().unwrap();
+        let Some(m) = mods.iter_mut().find(|m| m.id == id) else { return now };
+        if let Some(before) = m.missing_files {
+            return before;
+        }
+        m.missing_files = Some(now);
+        if let Err(e) = self.save_library(&mods) {
+            log::warn(format!("the library could not be saved: {e:#}"));
+        }
+        now
+    }
+
     /// Look at `m` again the next time, if it could not be installed.
     pub(super) fn forget_refusal(&self, m: &LibraryMod) {
         let of_mod = format!("{}|", m.mod_path);
@@ -160,7 +173,6 @@ fn descriptor(m: &LibraryMod) -> ModDescriptor {
         id: m.id.clone(),
         name: m.name.clone(),
         mod_path: PathBuf::from(&m.mod_path),
-        skin_id: m.skin_id,
         ..ModDescriptor::default()
     }
 }
@@ -174,8 +186,8 @@ pub(super) fn max_reduction(settings: &UiSettings) -> u8 {
 }
 
 /// What `m` needs when it is the only mod, with as little quality reduction as the setting allows and
-/// it needs; remembers for its card whether it can be installed. `loud`: names the mod as the step of
-/// the current job.
+/// it needs; remembers for its card whether it can be installed, and whether it is outdated. `loud`: names
+/// the mod as the step of the current job.
 pub(super) fn check_alone(
     app: &SharedApp,
     m: &LibraryMod,
@@ -189,6 +201,16 @@ pub(super) fn check_alone(
         }
         app.get_or_extract_conditions(d, &settings.locale, env)
     });
+    let old = result.as_ref().ok().and_then(|c| outdated(&c.repairs, app.missing_at_first(&m.id, c.repairs.missing)));
+    let mut known = app.outdated.lock().unwrap();
+    if let Some(old) = old.as_ref().filter(|old| known.get(&m.id) != Some(old)) {
+        log::info(format!("{}: {}", m.name, old.text));
+    }
+    match old {
+        Some(old) => known.insert(m.id.clone(), old),
+        None => known.remove(&m.id),
+    };
+    drop(known);
     let mut refused = app.refused.lock().unwrap();
     match &result {
         Ok(_) => refused.remove(&m.id),

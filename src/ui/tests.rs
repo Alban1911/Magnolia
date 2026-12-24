@@ -6,6 +6,7 @@ use super::jobs::*;
 use super::library::*;
 use super::messages::*;
 use super::notes::*;
+use super::repair::*;
 use super::routes::*;
 use super::settings::*;
 use super::signature::signer;
@@ -16,6 +17,7 @@ use super::view::*;
 use crate::apply::state::tests::shared::Applied;
 use crate::catalog::Catalog;
 use crate::game::livecheck::GameMode;
+use crate::planning::prepare::Repairs;
 use crate::planning::stack_solver::pool::SizeRefusal;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -119,7 +121,9 @@ fn test_app(name: &str) -> (SharedApp, PathBuf) {
         files: Mutex::default(),
         checking: Mutex::default(),
         refused: Mutex::default(),
+        outdated: Mutex::default(),
         patch_notice: Mutex::new(None),
+        missing: Mutex::default(),
         modes: Mutex::new(vec![GameMode::SummonersRift, GameMode::Aram, GameMode::OtherMap(453)]),
         mode_warnings: Mutex::new(BTreeMap::new()),
         mod_notes: Mutex::new(BTreeMap::new()),
@@ -235,7 +239,7 @@ fn refusals_are_explained_in_plain_words() {
         ("UNHANDLED: custom shader 'a/toon' is missing its PS index file (x)", "is incomplete"),
         ("the game files could not be searched for unused shader slots", "could not read all of the game's files"),
         ("the mod file cannot be read: cannot open x", "import it again"),
-        ("zed has no stock skin 99 (installed skin ids: 0, 1)", "skin number"),
+        ("this game has no zed skin 99 (it has: 0, 1)", "doesn't have the skin it is for"),
         ("UNHANDLED: 4 file(s) cannot be placed: a.wad.client:0123456789abcdef: no BIN names it", "left them all out"),
     ] {
         let p = cannot_install("Zed", &anyhow::anyhow!(technical), false);
@@ -296,13 +300,10 @@ fn state_lists_modes_and_hides_mode_warnings_without_applied_mods() {
     // The mod's settings are the user's choice, kept in the library file.
     assert_eq!(st["categories"].as_array().unwrap().len(), 10);
     let edit = |v: serde_json::Value| edit_mod(&app, &v);
-    assert!(
-        !edit(serde_json::json!({"id": "a", "name": " My mod ", "category": "loading_screen", "skin_id": 7})).unwrap()
-    );
+    edit(serde_json::json!({"id": "a", "name": " My mod ", "category": "loading_screen"})).unwrap();
     // All or none: a bad value changes nothing.
     for bad in [
         serde_json::json!({"id": "a", "name": "x", "category": "hud"}),
-        serde_json::json!({"id": "a", "name": "x", "skin_id": 1000}),
         serde_json::json!({"id": "a", "name": "  "}),
         serde_json::json!({"id": "gone", "name": "x"}),
     ] {
@@ -310,7 +311,7 @@ fn state_lists_modes_and_hides_mode_warnings_without_applied_mods() {
     }
     let shown = |app: &SharedApp| page_state(app)["mods"][0].clone();
     let m = shown(&app);
-    assert_eq!((&m["name"], &m["category"], &m["skin_id"]), (&"My mod".into(), &"loading_screen".into(), &7.into()));
+    assert_eq!((&m["name"], &m["category"]), (&"My mod".into(), &"loading_screen".into()));
     edit(serde_json::json!({"id": "a", "category": "ui"})).unwrap();
     assert_eq!((&shown(&app)["name"], &shown(&app)["category"]), (&"My mod".into(), &"ui".into()));
     let saved = fs::read_to_string(dir.join("library.json")).unwrap();
@@ -331,11 +332,9 @@ fn mod_warnings_are_condensed_and_deduplicated() {
         format!("kayn skin: kayn skin0: {reloc}"),
         format!("kayn skin0: {reloc}"),
         "file overrides: 203 file(s) target paths that don't exist in this patch and nothing references them; they would have no effect and are not installed: scripts.wad.client:0123456789abcdef, scripts.wad.client:fedcba9876543210".into(),
-        "kayn skin: kayn skin0: data/characters/kayn/skins/skin0.bin links DATA/Characters/Kayn/Kayn.bin, which does not exist in this game version (no current skin dependency has the same shape)".into(),
-        "kayn skin0: data/characters/kayn/skins/skin0.bin links DATA/Shared/Old.bin, which does not exist in this game version (no current skin dependency has the same shape)".into(),
         "kassadin skin: kassadin skin0: 2 file(s) written in place share their stored data with other paths of the same WAD (Riot stores identical files once), which change too: a.tex (1 other path(s)), b.tex (1 other path(s))".into(),
         "file overrides: 4 archive member(s) are not mod content and are not installed: readme.txt; preview.png; x; y".into(),
-        "kayn skin0: the mod also has skin BINs for skin(s) 1, 2 (5 file(s) with what only they use); only skin0.bin is applied (choose another skin id to use another one)".into(),
+        "kayn skin: 15 of its skins are not in this game version".into(),
         "file overrides: 1 file(s) skipped: not referenced by any BIN and too big for (or not in) their stock slot, so the game would keep the original: kassadin.wad.client:14876241d362902d".into(),
         "1 file(s) skipped: not referenced by any BIN and too big for (or not in) their stock slot, so the game would keep the original: kassadin.wad.client:14876241d362902d".into(),
         "kayn skin: x: not safe in ARAM (disabled game mode(s)): y — turn the patcher off before playing ARAM".into(),
@@ -351,10 +350,9 @@ fn mod_warnings_are_condensed_and_deduplicated() {
         out.minor,
         vec![
             "203 unused file(s) from an older patch were skipped (no effect in-game).".to_string(),
-            "2 outdated skin dependency link(s) from an older patch (ignored).".to_string(),
             "2 replaced file(s) share data with another stock path (both update together).".to_string(),
             "4 extra non-mod file(s) in the archive were ignored.".to_string(),
-            "Also includes skin(s) 1, 2 — change the skin number in the mod's settings to use them.".to_string(),
+            "15 of its skins don't exist in the game.".to_string(),
             "1 file(s) the game never uses were left out.".to_string(),
         ]
     );
@@ -392,6 +390,27 @@ fn mod_warnings_are_condensed_and_deduplicated() {
     assert_eq!(strip_part_prefixes("kayn skin: kayn skin12: also piggybacked on x"), "also piggybacked on x");
     assert_eq!(strip_part_prefixes("UI game_data: 2 slots"), "2 slots");
     assert_eq!(strip_part_prefixes("note: kayn skin: y"), "note: kayn skin: y");
+}
+
+/// A mod is outdated when something of it had to be repaired, or when it counts on more files that are missing
+/// than when it was first looked at.
+#[test]
+fn outdated_mods_are_marked() {
+    let found = |done, left, missing| Repairs { done, left, missing };
+    let says = |r: Repairs, at_first| outdated(&r, at_first).map(|o| (o.repaired, o.text.contains("newer version")));
+    assert_eq!(says(found(0, 0, 0), 0), None);
+    assert_eq!(says(found(0, 0, 3), 3), None, "its author left them out");
+    assert_eq!(says(found(9, 0, 0), 0), Some((true, false)));
+    assert_eq!(says(found(9, 0, 1), 1), Some((false, true)));
+    assert_eq!(says(found(0, 2, 0), 0), Some((false, true)));
+    assert_eq!(says(found(0, 0, 4), 3), Some((false, true)), "an update of the game took one away");
+    assert!(outdated(&found(1, 1, 0), 0).unwrap().text.contains("1 part of it no longer works:"));
+
+    let (app, dir) = test_app("outdated");
+    app.mods.lock().unwrap().push(library_mod("m", Path::new("m.fantome"), false));
+    assert_eq!([3, 5].map(|now| app.missing_at_first("m", now)), [3, 3]);
+    assert!(fs::read_to_string(dir.join("library.json")).unwrap().contains("\"missing_files\": 3"));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The status line of the containers is short; the numbers are in its details.
@@ -466,7 +485,6 @@ fn library_mod(id: &str, path: &Path, enabled: bool) -> LibraryMod {
         category: "ui".into(),
         champion: None,
         skin_id: 0,
-        shipped_skins: Vec::new(),
         format: "fantome".into(),
         file_size: 1,
         mod_path: path.to_string_lossy().into_owned(),
@@ -474,6 +492,7 @@ fn library_mod(id: &str, path: &Path, enabled: bool) -> LibraryMod {
         enabled,
         enabled_at: 0,
         added_at: 0,
+        missing_files: None,
     }
 }
 
@@ -760,6 +779,66 @@ fn a_sync_after_a_repair_applies_the_mods_again() {
     trigger_reconcile(app.clone());
     let job = finished(&app);
     assert!(s.shown(), "{job:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The Riot client took the mods out: the page says so, and they go in again, but only once the League client
+/// is done with its look at the files, no match runs, and nothing else holds the files.
+#[test]
+fn mods_the_riot_client_took_out_go_in_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let s = Applied::new("for_app_taken_out");
+    let (app, dir) = app_with("taken_out", &s);
+    let mut watcher = Watcher::default();
+    let page = || {
+        let p = page_state(&app);
+        (p["active_count"].as_u64().unwrap(), p["mods"][0]["applied"].as_bool().unwrap(), p["patch_notice"].clone())
+    };
+    let idle = || !app.job.lock().unwrap().running && !s.shown();
+    watcher.look(&app, Some(7), false);
+    assert_eq!(page(), (1, true, serde_json::Value::Null));
+
+    let logs = s.game.parent().unwrap().join("Logs").join("LeagueClient Logs");
+    fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("2026-12-24T06-50-13_7_LeagueClient.log");
+    let done = "000012.721|   OKAY|           rcp-be-lol-patch| Patcher Install is up to date\n";
+    fs::write(&log, done).unwrap();
+    s.repair();
+    watcher.look(&app, Some(7), false);
+    watcher.look(&app, Some(7), false);
+    assert!(idle(), "more files may follow");
+    watcher.look(&app, None, false);
+    let (count, applied, before) = page();
+    assert!(count == 0 && !applied && before.as_str().unwrap().contains("once the League client is open"));
+    fs::write(&log, "000011.439|   OKAY|           rcp-be-lol-patch| Patcher Verifying game install at C:/x\n")
+        .unwrap();
+    // The logs of another League client, and of an older one with the same number.
+    fs::write(logs.join("2026-12-24T06-51-00_17_LeagueClient.log"), done).unwrap();
+    fs::write(logs.join("2026-12-23T06-50-13_7_LeagueClient.log"), done).unwrap();
+    watcher.look(&app, Some(7), false);
+    assert!(idle(), "it looks at the files");
+    fs::write(&log, done).unwrap();
+    watcher.look(&app, Some(7), true);
+    assert!(idle() && Missing::TakenOut.said(true).contains("This match"));
+    let held: Vec<_> = crate::apply::state::changed_files(&app.state_dir)
+        .iter()
+        .map(|f| fs::OpenOptions::new().read(true).share_mode(1).open(f).unwrap())
+        .collect();
+    watcher.look(&app, Some(7), false);
+    assert!(idle() && page().2 == before, "another program has the files");
+    drop(held);
+
+    watcher.look(&app, Some(7), false);
+    let job = finished(&app);
+    assert!(s.shown() && job.problems.is_empty(), "{job:?}");
+    assert!(job.notices.is_empty() && job.warnings.is_empty(), "the page has nothing to say: {job:?}");
+    watcher.look(&app, Some(7), false);
+    assert_eq!(page(), (1, true, serde_json::Value::Null));
+    // Off: nothing is looked after.
+    spawn_restore_job(app.clone()).unwrap();
+    finished(&app);
+    watcher.look(&app, Some(7), false);
+    assert!(idle() && page().2.is_null());
     let _ = fs::remove_dir_all(&dir);
 }
 

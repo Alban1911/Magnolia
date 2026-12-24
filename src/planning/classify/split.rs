@@ -18,8 +18,6 @@ pub struct ClaimEnv<'a> {
     pub catalog: &'a Catalog,
     /// Client locale.
     pub locale: &'a str,
-    /// The stock skin slot the skin parts replace.
-    pub skin_id: u32,
     /// WADs whose on-disk content is not stock (mounted containers, mounts of active mods):
     /// never read as stock.
     pub not_stock: &'a [String],
@@ -34,7 +32,7 @@ pub struct ModSplit {
     /// Per part (same order), the indices into `LoadedMod::entries` it applies (sorted).
     pub entries: Vec<Vec<usize>>,
     /// Entries a skin part takes without installing them (`asset::SkinAnalysis::not_applied`: the
-    /// mod's other skins, files for other client languages, duplicates).
+    /// mod's skins the game does not have, files for other client languages, duplicates).
     pub not_applied: HashSet<usize>,
     /// Custom shaders detected in applied BINs and claimed by [`PartKind::Shaders`] (with entry
     /// indices into the original `LoadedMod::entries`).
@@ -55,14 +53,11 @@ pub fn split_mod(loaded: &LoadedMod, env: &ClaimEnv) -> Result<ModSplit> {
     let mut not_applied: HashSet<usize> = HashSet::new();
     for kind in std::mem::take(&mut parts.parts) {
         let claim = match &kind {
-            PartKind::Skin { champion } => {
-                crate::planning::asset::skin_claim(loaded, champion, env.skin_id, env.locale, env.index).map(
-                    |(claim, unused)| {
-                        not_applied.extend(unused);
-                        claim
-                    },
-                )
-            }
+            PartKind::Skin { champion } => crate::planning::asset::skin_claim(loaded, champion, env.locale, env.index)
+                .map(|(claim, unused)| {
+                    not_applied.extend(unused);
+                    claim
+                }),
             PartKind::MapGameData => crate::apply::map::map_claim(loaded, &parts.modules, env.index, &excluded),
             PartKind::UiGameData => {
                 crate::apply::ui::ui_claim(loaded, &parts.modules, env.locale, env.catalog, env.index, env.not_stock)

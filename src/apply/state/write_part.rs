@@ -48,7 +48,7 @@ impl<'a> Applier<'a> {
     /// caller rolls the mod back when this fails.
     pub(super) fn write_part(&mut self, w: &Writing) -> Result<ApplyOutcome> {
         let t0 = Instant::now();
-        let (part, label) = (w.part, &w.part.entry.0);
+        let (part, label) = (w.part, &w.part.label);
         let dirs = StateDirs::create(&self.state_dir)?;
         let state = load_state(&self.state_dir)?;
         let mut used_mounts = state.as_ref().map(ActiveState::used_mounts_lower).unwrap_or_default();
@@ -327,8 +327,8 @@ impl<'a> Applier<'a> {
         let entry = AppliedModEntry {
             mod_name: w.mod_name.to_string(),
             mod_path: w.mod_path.to_string(),
-            champion: w.part.entry.0.clone(),
-            skin_id: w.part.entry.1,
+            champion: w.part.label.clone(),
+            skin_id: 0,
         };
         let state = commit_state(&state_file(&self.state_dir), state, entry, &self.game_dir, &new_wads, &new_slots)?;
         Ok((state, new_wads))

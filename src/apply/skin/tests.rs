@@ -1,7 +1,5 @@
 //! Tests of the skin part on a made-up install.
 
-use super::deps::{dependency_shape, match_dependency};
-use super::rename::rename_for_slot;
 use super::SkinPart;
 use crate::apply::state::{PartPlanner, PlannedPart};
 use crate::apply::test_support::{entry, mod_of, zstd_wad};
@@ -23,40 +21,6 @@ use crate::planning::stack_solver::view::{PoolCont, PoolSlots, PoolView};
 use anyhow::Result;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-
-#[test]
-fn dependency_shapes() {
-    let old = "DATA/Characters/Kayn/Kayn_Multi_Skins_Root_Skins_Skin0_Skins_Skin1_Skins_Skin10_Skins_Skin30_Skins_Skin8_Skins_Skin9.bin";
-    let new = "DATA/Characters/Kayn/Kayn_Multi_Skins_Root_Skins_Skin0_Skins_Skin1_Skins_Skin10_Skins_Skin30_Skins_Skin32_Skins_Skin36_Skins_Skin8_Skins_Skin9.bin";
-    assert_eq!(dependency_shape(old), dependency_shape(new));
-    let non_root = "DATA/Characters/Kayn/Kayn_Multi_Skins_Skin0_Skins_Skin1.bin";
-    assert_ne!(dependency_shape(old), dependency_shape(non_root));
-    assert_eq!(
-        dependency_shape(non_root),
-        ["data", "characters", "kayn", "multi", "skins", "skin#", "bin"].map(String::from).to_vec()
-    );
-}
-
-#[test]
-fn dependency_remap_is_unique_or_refused() {
-    let stock = vec![
-        "DATA/Characters/Kayn/Kayn.bin".to_string(),
-        "DATA/Characters/Kayn/Animations/Skin0.bin".to_string(),
-        "DATA/Characters/Kayn/Kayn_Multi_Skins_Root_Skins_Skin0_Skins_Skin36.bin".to_string(),
-        "DATA/Characters/Kayn/Kayn_Multi_Skins_Skin0_Skins_Skin1.bin".to_string(),
-        "DATA/Characters/Kayn/Kayn_Multi_Skins_Skin0_Skins_Skin2_Skins_Skin7.bin".to_string(),
-    ];
-    // Unique shape: remapped.
-    let root = "DATA/Characters/Kayn/Kayn_Multi_Skins_Root_Skins_Skin0_Skins_Skin30.bin";
-    assert_eq!(match_dependency(root, &stock), Ok(&stock[2]));
-    // Two stock dependencies share the shape: refused (a warning, never a guess).
-    let multi = "DATA/Characters/Kayn/Kayn_Multi_Skins_Skin0_Skins_Skin3.bin";
-    assert_eq!(match_dependency(multi, &stock), Err(2));
-    // Nothing with that shape.
-    assert_eq!(match_dependency("DATA/Shared/Gone.bin", &stock), Err(0));
-    // Digit-only differences of a plain path.
-    assert_eq!(match_dependency("DATA/Characters/Kayn/Animations/Skin3.bin", &stock), Ok(&stock[1]));
-}
 
 const CHAMP_WAD: &str = "DATA/FINAL/Champions/Testchamp.wad.client";
 const LOC_WAD: &str = "DATA/FINAL/Champions/Testchamp.fr_FR.wad.client";
@@ -153,7 +117,7 @@ fn split_gives_every_entry_to_exactly_one_part() {
     let root = fake_install("split");
     let index = GameIndex::build(&root).unwrap();
     let catalog = test_catalog();
-    let env = ClaimEnv { index: &index, catalog: &catalog, locale: "fr_FR", skin_id: 0, not_stock: &[] };
+    let env = ClaimEnv { index: &index, catalog: &catalog, locale: "fr_FR", not_stock: &[] };
     let mut m = test_mod(SKIN0);
     // A bank of a shared WAD no skin BIN references.
     let shared = "assets/sounds/shared/x.bnk";
@@ -245,9 +209,9 @@ fn own(path: &str, data: Vec<u8>) -> ModEntry {
     entry("testchamp.wad.client", path, data)
 }
 
-/// What the skin part of `m` gets when the user plays `skin_id`.
-fn skin_of(m: &LoadedMod, skin_id: u32, index: &GameIndex) -> LoadedMod {
-    m.subset(&skin_claim(m, "testchamp", skin_id, "fr_FR", index).unwrap().0)
+/// What the skin part of `m` gets.
+fn skin_of(m: &LoadedMod, index: &GameIndex) -> LoadedMod {
+    m.subset(&skin_claim(m, "testchamp", "fr_FR", index).unwrap().0)
 }
 
 /// The path hashes of the objects of a BIN.
@@ -273,12 +237,12 @@ fn placement_decisions_on_synthetic_install() {
     let env = StackEnv::new(&index, &catalog, "fr_FR");
     let full = test_mod(SKIN0);
     // The new file nothing references is not the skin's: it is left to the file-override part.
-    let claim = skin_claim(&full, "testchamp", 0, "fr_FR", &index).unwrap().0;
+    let claim = skin_claim(&full, "testchamp", "fr_FR", &index).unwrap().0;
     assert_eq!(claim, vec![0, 1, 2, 3]);
-    let err = SkinPart::new(&full, "testchamp", 0, &index, &env.live).err().unwrap();
+    let err = SkinPart::new(&full, "testchamp", &index, &env.live).err().unwrap();
     assert!(format!("{err:#}").contains("internal partition error"), "{err:#}");
     let loaded = full.subset(&claim);
-    let part = SkinPart::new(&loaded, "testchamp", 0, &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
     assert!(part.an.leftover_entries.is_empty());
     let view = view_of(&part, &env).unwrap();
     let plan = part.place(&view).unwrap();
@@ -370,8 +334,8 @@ fn identical_files_share_one_slot() {
     // The same bytes under another extension: a slot of its own.
     full.entries.push(own(&tex, dds(2_000, 4)));
     full.entries.extend(banks.iter().map(|b| own(b, bank(700))));
-    let loaded = skin_of(&full, 0, &index);
-    let part = SkinPart::new(&loaded, "testchamp", 0, &index, &env.live).unwrap();
+    let loaded = skin_of(&full, &index);
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
     let view = view_of(&part, &env).unwrap();
     let plan = part.place(&view).unwrap();
     assert_eq!(plan.relocated, 7, "body, new_glow twice, other, third.tex, two banks");
@@ -410,8 +374,8 @@ fn a_shared_container_is_used_around_the_slots_already_held() {
     let cw = &catalog.wads[0];
     let env = StackEnv::new(&index, &catalog, "fr_FR");
     let full = test_mod(SKIN0);
-    let loaded = skin_of(&full, 0, &index);
-    let part = SkinPart::new(&loaded, "testchamp", 0, &index, &env.live).unwrap();
+    let loaded = skin_of(&full, &index);
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
 
     // Nothing mounted: the plan the others are compared with.
     let first: HashSet<u64> = placed(&part, &env).unwrap().fills.iter().map(|f| f.slot_hash).collect();
@@ -459,8 +423,8 @@ fn skin_relocation_follows_referrers_in_every_played_wad() {
         }
         let index = GameIndex::build(&root).unwrap();
         let env = StackEnv::new(&index, &catalog, "fr_FR");
-        let loaded = skin_of(&full, 0, &index);
-        let plan = SkinPart::new(&loaded, "testchamp", 0, &index, &env.live).and_then(|part| placed(&part, &env));
+        let loaded = skin_of(&full, &index);
+        let plan = SkinPart::new(&loaded, "testchamp", &index, &env.live).and_then(|part| placed(&part, &env));
         std::fs::remove_dir_all(&root).ok();
         plan
     };
@@ -523,47 +487,49 @@ fn skin_relocation_follows_referrers_in_every_played_wad() {
     assert!(err.contains("global.wad.client:") && err.contains("is not rewritten"), "{err}");
 }
 
+/// Every skin BIN of the mod goes to the stock slot of its skin. Those for skins the game does not have, and
+/// what only they name, are left out.
 #[test]
-fn mod_skin_bin_goes_to_the_users_slot() {
+fn every_skin_goes_to_its_own_slot() {
+    const SKIN1: &str = "data/characters/testchamp/skins/skin1.bin";
+    const SKIN9: &str = "data/characters/testchamp/skins/skin9.bin";
+    const NINE: &str = "assets/characters/testchamp/skins/skin09/nine.tex";
     let root = fake_install("slot");
     let index = GameIndex::build(&root).unwrap();
     let catalog = test_catalog();
     register_catalog(&catalog);
     let env = StackEnv::new(&index, &catalog, "fr_FR");
-    // The mod only has skin3.bin; the user replaces stock skin 1.
-    let full = test_mod("data/characters/testchamp/skins/skin3.bin");
-    let loaded = skin_of(&full, 1, &index);
-    let part = SkinPart::new(&loaded, "testchamp", 1, &index, &env.live).unwrap();
-    assert_eq!((part.an.mod_skin_id, part.an.skin_id), (3, 1));
+    let mut full = test_mod(SKIN0);
+    let nine = full.entries.len() + 1;
+    full.entries.extend([
+        own(SKIN1, rooted(prop(&[], &[BODY, NEWFILE]), "Testchamp", 1)),
+        own(SKIN9, rooted(prop(&[], &[SMALL, NINE]), "Testchamp", 9)),
+        own(NINE, dds(2_000, 6)),
+    ]);
+    let (claim, unused) = skin_claim(&full, "testchamp", "fr_FR", &index).unwrap();
+    assert_eq!((claim, unused), (vec![0, 1, 2, 3, 5, 6, 7], vec![nine, nine + 1]));
+    let loaded = skin_of(&full, &index);
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    assert_eq!(part.an.skins, [("testchamp".to_string(), 0), ("testchamp".to_string(), 1)]);
+    assert!(part.notes.iter().any(|n| n.contains("1 of its skins are not in this game version")), "{:?}", part.notes);
     let plan = placed(&part, &env).expect("a plan");
-    assert!(write_of(&plan.stock_writes, "data/characters/testchamp/skins/skin1.bin").is_some());
-    assert!(write_of(&plan.stock_writes, "data/characters/testchamp/skins/skin3.bin").is_none());
-    // What goes into slot 1 names its skin objects for skin 1 (the game looks them up there).
-    let skin1 = plan
-        .stock_writes
-        .iter()
-        .map(|w| (w.label.clone(), w.payload.bytes(&part.loaded).to_vec()))
-        .chain(plan.fills.iter().map(|f| (f.label.clone(), f.payload.bytes(&part.loaded).to_vec())))
-        .find(|(l, b)| l.contains("(as skin1.bin)") && b.len() > 100)
-        .expect("the mod's skin BIN, in place or hosted")
-        .1;
-    let objs = objects_of(&skin1);
-    assert!(
-        objs.contains(&fnv1a_32("characters/testchamp/skins/skin1"))
-            && objs.contains(&fnv1a_32("characters/testchamp/skins/skin1/resources"))
-    );
-    assert!(!objs.contains(&fnv1a_32("characters/testchamp/skins/skin3")));
-    assert!(part.notes.iter().any(|n| n.contains("renamed for skin 1")), "{:?}", part.notes);
-    // A stock skin BIN that does not name its skin object that way: refused, never guessed.
-    let other = fake_install("slot_unnamed");
-    write_wad(&other.join(CHAMP_WAD), &[("data/characters/testchamp/skins/skin1.bin", prop(&[], &[SMALL]))]);
-    let other_index = GameIndex::build(&other).unwrap();
-    let err = rename_for_slot(&loaded, "testchamp", 1, &other_index).err().unwrap().to_string();
-    assert!(err.contains("does not name its skin object characters/testchamp/skins/skin1"), "{err}");
-    std::fs::remove_dir_all(&other).ok();
-    // A stock skin the install does not have: clear error.
-    let err = SkinPart::new(&loaded, "testchamp", 9, &index, &env.live).err().unwrap();
-    assert!(format!("{err:#}").contains("no stock skin 9"), "{err:#}");
+    for (id, path) in [SKIN0, SKIN1].into_iter().enumerate() {
+        let w = write_of(&plan.stock_writes, path).expect("a write into the slot of the skin");
+        let bin = match w.kind {
+            WriteKind::Stub => {
+                let hosted = plan.fills.iter().find(|f| w.link.split(" > ").next() == Some(f.ref_path.as_str()));
+                hosted.expect("a hosted BIN").payload.bytes(&loaded).to_vec()
+            }
+            _ => w.payload.bytes(&loaded).to_vec(),
+        };
+        assert!(objects_of(&bin).contains(&fnv1a_32(&format!("characters/testchamp/skins/skin{id}"))), "{path}");
+    }
+    assert!(write_of(&plan.stock_writes, SKIN9).is_none());
+
+    // Only a skin the game does not have: refused, with those it has.
+    let only = full.subset(&[nine, nine + 1]);
+    let err = skin_claim(&only, "testchamp", "fr_FR", &index).unwrap_err().to_string();
+    assert_eq!(err, "this game has no testchamp skin 9 (it has: 0, 1)");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -574,7 +540,7 @@ fn char_bin(name: &str, id: u32) -> Vec<u8> {
 
 /// The skin BIN of a sub-character (as Zed's `zedshadow`, shipped in `Zed.wad.client`) belongs to the skin
 /// part of its champion, the one whose WAD ships the character's skin BINs. It goes into the
-/// sub-character's own stock slot of the user's skin id, its objects renamed for that id.
+/// sub-character's own stock slot.
 #[test]
 fn sub_character_skin_bins_join_their_champion() {
     const PET1: &str = "data/characters/testchamppet/skins/skin1.bin";
@@ -584,7 +550,8 @@ fn sub_character_skin_bins_join_their_champion() {
     let catalog = test_catalog();
     register_catalog(&catalog);
     let stack = StackEnv::new(&index, &catalog, "fr_FR");
-    let mut full = test_mod("data/characters/testchamp/skins/skin3.bin");
+    let mut full = test_mod("data/characters/testchamp/skins/skin1.bin");
+    full.entries.push(own(PET1, rooted(prop(&[], &[NEWFILE]), "Testchamppet", 1)));
     full.entries.push(own(PET3, char_bin("Testchamppet", 3)));
     let pet = full.entries.len() - 1;
 
@@ -595,21 +562,16 @@ fn sub_character_skin_bins_join_their_champion() {
         assert_eq!((b.champion.as_str(), b.character.as_str(), b.skin_id), ("testchamp", "testchamppet", 3));
     }
     // One skin part; the sub-character's BIN is the skin part's.
-    let env = ClaimEnv { index: &index, catalog: &catalog, locale: "fr_FR", skin_id: 1, not_stock: &[] };
+    let env = ClaimEnv { index: &index, catalog: &catalog, locale: "fr_FR", not_stock: &[] };
     let split = split_mod(&full, &env).unwrap();
     assert_eq!(split.parts.parts[0], PartKind::Skin { champion: "testchamp".into() });
     assert!(!split.parts.parts.iter().any(|p| matches!(p, PartKind::Skin { champion } if champion != "testchamp")));
     assert!(split.entries[0].contains(&pet));
 
-    // Applied to skin 1: the pet's BIN goes into the stock pet skin1 slot, renamed for skin 1.
+    // The pet's BIN goes into its stock slot; the game has no skin 3 of the pet.
     let loaded = full.subset(&split.entries[0]);
-    let part = SkinPart::new(&loaded, "testchamp", 1, &index, &stack.live).unwrap();
-    assert_eq!(
-        part.an.sub_characters.iter().map(|(c, id)| (c.as_str(), *id)).collect::<Vec<_>>(),
-        vec![("testchamppet", 3)]
-    );
-    let note = part.notes.join("\n");
-    assert!(note.contains("testchamppet skin3.bin") && note.contains("skin3.bin names its objects"), "{note}");
+    let part = SkinPart::new(&loaded, "testchamp", &index, &stack.live).unwrap();
+    assert_eq!(part.an.skins, [("testchamp".to_string(), 1), ("testchamppet".to_string(), 1)]);
     let plan = placed(&part, &stack).expect("a plan");
     let w = write_of(&plan.stock_writes, PET1).expect("a write into the stock pet skin1 slot");
     assert!(write_of(&plan.stock_writes, PET3).is_none());
@@ -618,23 +580,17 @@ fn sub_character_skin_bins_join_their_champion() {
             .fills
             .iter()
             .find(|f| f.label.contains("testchamppet"))
-            .map(|f| f.payload.bytes(&part.loaded).to_vec())
+            .map(|f| f.payload.bytes(part.loaded).to_vec())
             .expect("hosted pet BIN"),
-        _ => w.payload.bytes(&part.loaded).to_vec(),
+        _ => w.payload.bytes(part.loaded).to_vec(),
     };
-    let objs = objects_of(&bytes);
-    assert!(objs.contains(&fnv1a_32("characters/testchamppet/skins/skin1")));
-    assert!(!objs.contains(&fnv1a_32("characters/testchamppet/skins/skin3")));
+    assert!(objects_of(&bytes).contains(&fnv1a_32("characters/testchamppet/skins/skin1")));
 
     // Known only by hash: found through the character folders the mod's BINs name.
     let mut hashed = full.clone();
     hashed.entries[pet].path_hint = None;
     let bins = detect_skin_bins_with(&hashed, Some(&index));
     assert!(bins.iter().any(|b| b.entry_index == pet && b.character == "testchamppet" && b.skin_id == 3));
-
-    // A user skin the sub-character has no stock slot for: refused with the reason.
-    let err = SkinPart::new(&loaded, "testchamp", 0, &index, &stack.live).err().unwrap();
-    assert!(format!("{err:#}").contains("testchamppet"), "{err:#}");
 
     // A character no installed champion WAD ships: not a skin BIN (the file rules apply).
     let mut ghost = test_mod("data/characters/testchamp/skins/skin3.bin");
@@ -671,21 +627,21 @@ fn a_companion_without_room_for_a_stub_is_loaded_around_its_stock_bin() {
         let catalog = test_catalog();
         register_catalog(&catalog);
         let env = StackEnv::new(&index, &catalog, "fr_FR");
-        let loaded = skin_of(&m, 0, &index);
-        let part = SkinPart::new(&loaded, "testchamp", 0, &index, &env.live).unwrap();
+        let loaded = skin_of(&m, &index);
+        let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
         let view = view_of(&part, &env).unwrap();
         part.plan(&view).expect("passes the checks before a write");
         let plan = part.place(&view).unwrap();
         let hosted = |path: &str| {
             let f = plan.fills.iter().find(|f| f.ref_path == path).expect("a hosted BIN");
-            f.payload.bytes(&part.loaded).to_vec()
+            f.payload.bytes(part.loaded).to_vec()
         };
         let out = [0, 1].map(|i| {
             assert!(write_of(&plan.stock_writes, PETS[i]).is_none(), "{} stays stock", PETS[i]);
             let w = write_of(&plan.stock_writes, OWNERS[i])?;
             let owner = match w.kind {
                 WriteKind::Stub => hosted(w.link.split(" > ").next().unwrap()),
-                _ => w.payload.bytes(&part.loaded).to_vec(),
+                _ => w.payload.bytes(part.loaded).to_vec(),
             };
             let links = PropBin::parse(&owner).unwrap().dependencies;
             let links: Vec<String> = links.into_iter().map(|d| String::from_utf8(d).unwrap()).collect();

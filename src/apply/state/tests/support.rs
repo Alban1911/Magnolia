@@ -338,7 +338,6 @@ impl Stage {
             id: m.into(),
             name: m.into(),
             mod_path: self.mod_path(m),
-            skin_id: 0,
             reduction: 0,
             without: Vec::new(),
             under: Vec::new(),

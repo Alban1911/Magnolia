@@ -97,7 +97,7 @@ impl PartPlanner for UiPart<'_> {
         ));
         let (conts, dirs) = (view.conts.clone(), directives.clone());
         Ok(PlannedPart {
-            entry: ("UI/HUD".to_string(), 0),
+            label: "UI/HUD".to_string(),
             tag: "ui".to_string(),
             items: std::mem::take(&mut plan.items),
             levels: None,

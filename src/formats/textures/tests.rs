@@ -641,6 +641,31 @@ fn reducing_a_texture_without_mips_resamples_it() {
     }
 }
 
+/// A block-compressed texture whose edges are no multiples of 4 gets the next smaller edges that are, with
+/// all its mip levels and about the same picture. Nothing else changes.
+#[test]
+fn a_texture_that_is_not_made_of_whole_blocks_gets_whole_ones() {
+    for (w, h, to) in [(305u16, 560u16, (304, 560)), (31, 18, (28, 16)), (7, 4, (4, 4))] {
+        for mips in [false, true] {
+            let tex = opaque_tex(w, h, mips);
+            for t in [tex_to_dds(&tex).unwrap(), tex] {
+                let r = whole_blocks(&t).unwrap_or_else(|| panic!("{w}x{h}"));
+                assert_eq!(texture_size(&r), Some(to), "a valid file");
+                assert!(decode_levels(&r)[0].chunks_exact(4).all(|p| p[3] == 255));
+                assert!(whole_blocks(&r).is_none(), "done once");
+            }
+        }
+    }
+    let flat = [0x1f, 0, 0x1f, 0, 0, 0, 0, 0];
+    let mut blue = tex(30, 30, TEX_FMT_DXT1, 0, false, 0);
+    blue.extend(flat.repeat(64));
+    let mut smaller = tex(28, 28, TEX_FMT_DXT1, 0, false, 0);
+    smaller.extend(flat.repeat(49));
+    assert_eq!(decode_levels(&whole_blocks(&blue).unwrap()), decode_levels(&smaller));
+    let kept = [opaque_tex(64, 32, true), opaque_tex(3, 8, false), bgra8(30, 30, false, |_, _| [9; 4])];
+    assert!(kept.iter().all(|t| whole_blocks(t).is_none()));
+}
+
 /// The blocks written for a resampled picture decode close to its average, transparency included.
 #[test]
 fn resampled_blocks_stay_close_to_the_picture() {

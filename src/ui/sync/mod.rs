@@ -15,10 +15,11 @@
 use super::checks::{check_alone, checking, max_reduction};
 use super::library::LibraryMod;
 use super::messages::{cannot_install, does_not_fit, Plain, Problem, LEAGUE_RUNS};
+use super::repair::Missing;
 use super::settings::{is_game_folder, UiSettings};
 use super::state::SharedApp;
 use crate::apply::state::{
-    applied_to_other_game_dir, game_patch_notice, game_repair_notice, is_league_running, load_state, pristine_index,
+    applied_to_other_game_dir, game_patch_notice, is_league_running, load_state, lost_files, pristine_index,
     read_active_mod_mounts, read_active_mods, read_applied_records, read_mods_in_game, remove_mod, restore_all,
     state_problem, stock_index, AppliedModEntry, Applier,
 };
@@ -121,12 +122,17 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
     // The game was patched or repaired since the active mods were applied: their records no longer
     // describe the files on disk. Restore (verified: files the update replaced are left alone), then
     // everything turned on is applied again below.
-    if let Some(note) =
-        game_patch_notice(&app.state_dir, index.fingerprint()).or_else(|| game_repair_notice(&app.state_dir))
-    {
+    let changed = game_patch_notice(&app.state_dir, index.fingerprint()).or_else(|| {
+        let lost = lost_files(&app.state_dir);
+        (lost > 0).then(|| format!("{lost} game file(s) no longer hold what the mods wrote: starting from stock files"))
+    });
+    if let Some(note) = changed {
         step("Game files changed: restoring stock files…");
         log::warn(note);
-        restore(report)?;
+        // That some were replaced is no news, and the mods go in again: for the log only.
+        let mut replaced = Report::default();
+        restore(&mut replaced)?;
+        replaced.warnings.iter().for_each(log::warn);
         // The index read stock content through the backups the restore just dropped.
         index = pristine_index(&game_dir, &app.state_dir)?;
     }
@@ -151,6 +157,7 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
     let result = loop {
         let (stack, off) = sync.settle(&mods);
         match sync.install(&stack, report) {
+            Ok(failed) if !failed.is_empty() && is_league_running() => break Err(Plain(LEAGUE_RUNS.into()).into()),
             Ok(failed) => {
                 for (id, e) in &failed {
                     let name = on.iter().find(|m| m.id == *id).map_or("A mod", |m| &m.name);
@@ -189,6 +196,12 @@ pub(super) fn reconcile_once(app: &SharedApp, report: &mut Report) -> Result<Str
         }
     };
     let active = active_paths(app);
+    if result.is_err() && is_league_running() {
+        // What is turned on stays so, and goes in after the match.
+        *app.missing.lock().unwrap() = Some(Missing::MatchStarted);
+        return Ok("A match started before all mods were in the game: they go in after it.".into());
+    }
+    *app.missing.lock().unwrap() = None;
     disable(app, |m| on.iter().any(|o| o.id == m.id) && !active.contains(&norm_path(&m.mod_path)));
     result?;
 
@@ -261,7 +274,7 @@ impl Sync<'_> {
         let records = read_applied_records(&self.app.state_dir);
         let record = |w: &Want| {
             records.get(&norm_path(&w.m.mod_path)).filter(|r| {
-                r.is_current(w.c.skin_id, &self.settings.locale, &w.c.descriptor().content_id())
+                r.is_current(&self.settings.locale, &w.c.descriptor().content_id())
                     && r.without == w.c.without
                     && r.under == w.c.under
             })

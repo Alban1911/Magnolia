@@ -6,9 +6,7 @@
 //! size + XXH3 checksum).
 
 mod checks;
-mod deps;
 mod part;
-mod rename;
 
 pub(crate) use part::SkinPart;
 

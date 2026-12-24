@@ -56,7 +56,7 @@ fn moved_pictures_go_with_another_change_of_the_bin_that_names_them() {
             // One mod of the state, which tells what it is on top of.
             let record = s.record(second);
             assert_eq!(record.under, [s.mod_path(first)], "{case}");
-            assert!(record.is_current(0, LOCALE, &desc.content_id()), "{case}");
+            assert!(record.is_current(LOCALE, &desc.content_id()), "{case}");
             let there: Vec<String> =
                 read_mods_in_game(&s.fk.state).into_iter().map(|a| norm_path(&a.mod_path)).collect();
             assert_eq!(there, [second, first].map(|x| norm_path(&s.mod_path(x).to_string_lossy())), "{case}");

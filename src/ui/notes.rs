@@ -132,11 +132,6 @@ const COUNTED: [(&str, &str, bool); 11] = [
         false,
     ),
     (
-        "which does not exist in this game version",
-        "# outdated skin dependency link(s) from an older patch (ignored).",
-        false,
-    ),
-    (
         "share their stored data with other paths",
         "# replaced file(s) share data with another stock path (both update together).",
         false,
@@ -149,6 +144,7 @@ const COUNTED: [(&str, &str, bool); 11] = [
     ),
     ("not installed: only files of other WADs", "# file(s) meant for other champions or maps were left out.", false),
     ("file(s) are in the mod twice", "# file(s) are in the mod twice: the one its other files load is used.", false),
+    ("of its skins are not in this game version", "# of its skins don't exist in the game.", false),
     ("are not mod content", "# extra non-mod file(s) in the archive were ignored.", false),
     (
         "were resized to match their stock slot size",
@@ -176,7 +172,6 @@ pub(super) fn summarize_mod_warnings(raw: &[String]) -> Notes {
     enum Kind {
         Counted(usize),
         Relocated,
-        AltSkins,
         Reduced(usize),
         Other(usize),
     }
@@ -185,7 +180,6 @@ pub(super) fn summarize_mod_warnings(raw: &[String]) -> Notes {
     let mut counts = [0usize; COUNTED.len()];
     let mut reloc = 0usize;
     let mut reloc_names: Vec<String> = Vec::new();
-    let mut alt_skins: Option<String> = None;
     // Reduced textures, per amount: (amount, count, file names).
     let mut reduced: Vec<(String, usize, Vec<String>)> = Vec::new();
     let mut others: Vec<String> = Vec::new();
@@ -210,16 +204,6 @@ pub(super) fn summarize_mod_warnings(raw: &[String]) -> Notes {
                 }
             }
             Kind::Relocated
-        } else if s.contains("the mod also has skin BINs for skin(s)") {
-            if alt_skins.is_none() {
-                alt_skins = s
-                    .split("for skin(s) ")
-                    .nth(1)
-                    .and_then(|r| r.split(" (").next())
-                    .map(|ids| ids.trim().to_string())
-                    .filter(|ids| !ids.is_empty() && ids.len() <= 40);
-            }
-            Kind::AltSkins
         } else if let Some((name, how)) = reduced_texture(s) {
             let i = reduced.iter().position(|r| r.0 == how).unwrap_or_else(|| {
                 reduced.push((how, 0, Vec::new()));
@@ -251,7 +235,6 @@ pub(super) fn summarize_mod_warnings(raw: &[String]) -> Notes {
     for k in order {
         let minor = match k {
             Kind::Counted(i) => !COUNTED[i].2,
-            Kind::AltSkins => true,
             Kind::Relocated | Kind::Reduced(_) | Kind::Other(_) => false,
         };
         let line = match k {
@@ -260,13 +243,6 @@ pub(super) fn summarize_mod_warnings(raw: &[String]) -> Notes {
                 let names = short_list(&reloc_names, reloc);
                 format!("{reloc} icon/asset(s){names} may keep the default look in some places (HUD scripts, the game's startup screens, or games without them).")
             }
-            Kind::AltSkins => match &alt_skins {
-                Some(ids) => {
-                    format!("Also includes skin(s) {ids} — change the skin number in the mod's settings to use them.")
-                }
-                None => "Also includes other skin slots — change the skin number in the mod's settings to use them."
-                    .to_string(),
-            },
             Kind::Reduced(i) => {
                 let (how, n, names) = &reduced[i];
                 match n {

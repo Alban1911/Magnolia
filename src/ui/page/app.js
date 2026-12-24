@@ -453,20 +453,22 @@ function skipNotice(m) {
 }
 const detailsHtml = (details) => details
   ? `<details class="details"><summary>Details</summary><p>${esc(details)}</p></details>` : '';
-// The badge of a card: why the mod can't be installed, or what may look different in the game.
+// The badge of a card: why the mod can't be installed, that it is outdated, or what may look different in the
+// game.
 function cardBadge(m) {
-  const lines = m.refused ? [m.refused.text] : (m.warnings || []);
-  if (!lines.length) return '';
-  const label = m.refused ? "Can't install" : String(lines.length);
-  const text = m.refused
-    ? esc(m.refused.text)
-    : `<div class="card-warn-head">${WARN_SVG}<span>Applied with notes</span></div><ul>${lines.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`;
-  return `<span class="card-warn-wrap"><button type="button" class="card-warn${m.refused ? ' refused' : ''}" aria-label="${m.refused ? label : `${label} note${lines.length === 1 ? '' : 's'}`}: ${esc(m.name)}">${WARN_SVG}<span>${label}</span></button><div class="card-warn-pop" role="tooltip">${text}</div></span>`;
+  const notes = m.warnings || [];
+  const pill = (kind, label, name, text) => `<span class="card-warn-wrap"><button type="button" class="card-warn ${kind}" aria-label="${name}: ${esc(m.name)}">${kind === 'repaired' ? '' : WARN_SVG}<span>${label}</span></button><div class="card-warn-pop" role="tooltip">${text}</div></span>`;
+  const list = notes.length ? `<div class="card-warn-head">${WARN_SVG}<span>Applied with notes</span></div><ul>${notes.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '';
+  if (m.refused) return pill('refused', "Can't install", "Can't install", esc(m.refused.text));
+  const old = m.outdated ? `<p>${esc(m.outdated.text)}</p>` : '';
+  if (m.outdated && !m.outdated.repaired) return pill('', 'Outdated', 'Outdated', old + list);
+  if (notes.length) return pill('', String(notes.length), `${notes.length} note${notes.length === 1 ? '' : 's'}`, old + list);
+  return old && pill('repaired', 'Repaired', 'Repaired', old);
 }
 // Everything there is to say about a mod, for its settings.
 function modNotes(m) {
   const refused = m.refused ? `<li class="refused">${esc(m.refused.text)}${detailsHtml(m.refused.details)}</li>` : '';
-  return refused + [...(m.warnings || []), skipNotice(m), ...(m.notes || [])].filter(Boolean).map(w => `<li>${esc(w)}</li>`).join('');
+  return refused + [m.outdated?.text, ...(m.warnings || []), skipNotice(m), ...(m.notes || [])].filter(Boolean).map(w => `<li>${esc(w)}</li>`).join('');
 }
 
 function renderChampion(c, itsMods) {
@@ -571,7 +573,7 @@ window.replaceEarlier = async (old, id, button) => {
   select.value = findMod(id)?.category || select.value;
 };
 
-// Settings of one mod: name, category and the stock skin a skin mod replaces.
+// Settings of one mod: name and category.
 let editTarget = null;
 window.openModSettings = (id) => {
   const m = findMod(id);
@@ -579,11 +581,6 @@ window.openModSettings = (id) => {
   editTarget = m;
   document.getElementById('modName').value = m.name;
   document.getElementById('modCategory').innerHTML = categoryOptions(m.category);
-  const skins = m.shipped_skins || [];
-  document.getElementById('modSkinField').style.display = m.champion ? '' : 'none';
-  document.getElementById('modSkin').value = Number(m.skin_id) || 0;
-  document.getElementById('modSkinHint').textContent = '0 is the default skin.'
-    + (skins.length > 1 ? ` This mod has ${skins.slice(0, 8).join(', ')}${skins.length > 8 ? ', …' : ''}.` : '');
   const notes = modNotes(m);
   document.getElementById('modNotes').innerHTML = notes;
   document.getElementById('modNotesField').style.display = notes ? '' : 'none';
@@ -592,7 +589,6 @@ window.openModSettings = (id) => {
 document.getElementById('modForm').onsubmit = async (e) => {
   e.preventDefault();
   const body = { id: editTarget.id, name: document.getElementById('modName').value, category: document.getElementById('modCategory').value };
-  if (editTarget.champion) body.skin_id = Number(document.getElementById('modSkin').value);
   if (await act('/api/mod', body, 'modError')) closeDialog();
 };
 

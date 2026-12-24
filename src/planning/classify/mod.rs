@@ -145,14 +145,5 @@ fn route_game_data(modules: &[GameDataModule], owners_of: impl Fn(u64) -> Vec<St
     }
 }
 
-/// The skin id a skin mod should replace by default: 0 when any champion ships `skin0.bin`, else the
-/// lowest skin id the mod ships. `None` for mods without skin BINs.
-pub fn default_skin_id(bins: &[DetectedSkinBin]) -> Option<u32> {
-    if bins.iter().any(|b| b.skin_id == 0) {
-        return Some(0);
-    }
-    bins.iter().map(|b| b.skin_id).min()
-}
-
 #[cfg(test)]
 mod tests;

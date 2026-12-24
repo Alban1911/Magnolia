@@ -2,6 +2,8 @@
 
 use super::library::LibraryMod;
 use crate::apply::shaders::{NOT_SEARCHED, NO_SLOT};
+use crate::planning::asset::NO_SUCH_SKIN;
+use crate::planning::prepare::Repairs;
 use crate::planning::stack_solver::open::UNREADABLE;
 use crate::planning::stack_solver::pool::is_size_refusal;
 use serde::Serialize;
@@ -84,12 +86,40 @@ pub(super) fn cannot_install(name: &str, e: &anyhow::Error, allowed: bool) -> Pr
         "it comes with its own custom shader, which is incomplete or made in a way Magnolia can't install.".to_string()
     } else if technical.contains(UNREADABLE) {
         "its file is damaged or missing. Remove it and import it again.".to_string()
-    } else if technical.contains("has no stock skin") {
-        "the game doesn't have the skin number chosen for it. Change it in the mod's settings.".to_string()
+    } else if technical.contains(NO_SUCH_SKIN) {
+        "the game doesn't have the skin it is for.".to_string()
     } else {
         "Magnolia can't place some of its files without breaking something, so it left them all out.".to_string()
     };
     Problem { text: format!("{name} can't be installed: {why}"), details: technical }
+}
+
+/// What the card of a mod made for an older version of the game says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct Outdated {
+    /// Nothing of it was left.
+    pub(super) repaired: bool,
+    pub(super) text: String,
+}
+
+/// Whether a mod was made for an older version of the game, by what was found in it. `at_first`: how many
+/// files it counted on were missing when it was first looked at. That alone says nothing: its author may have
+/// left them out.
+pub(super) fn outdated(found: &Repairs, at_first: usize) -> Option<Outdated> {
+    if found.done + found.left == 0 && found.missing <= at_first {
+        return None;
+    }
+    let left = found.left + found.missing;
+    let text = match left {
+        0 => "Made for an older patch. Magnolia repairs it each time it installs it: nothing to do.".to_string(),
+        _ => format!(
+            "Made for an older patch. Magnolia repairs what it can, but {left} part{} of it no longer work{}: an \
+             effect or a texture may be missing. Look for a newer version of the mod.",
+            if left == 1 { "" } else { "s" },
+            if left == 1 { "s" } else { "" },
+        ),
+    };
+    Some(Outdated { repaired: left == 0, text })
 }
 
 /// Why the mod `name` was left out of a stack the others fit in.

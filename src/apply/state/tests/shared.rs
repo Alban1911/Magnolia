@@ -218,7 +218,7 @@ fn three_mods_share_three_containers_and_leave_one_by_one() {
         let mut at = s.shown(m).unwrap_or_else(|| panic!("{m} is shown"));
         at.sort();
         assert_eq!(at, MOUNTS, "{m}");
-        assert!(s.record(m).is_current(0, LOCALE, &mod_content_id(&s.mod_path(m))));
+        assert!(s.record(m).is_current(LOCALE, &mod_content_id(&s.mod_path(m))));
     }
     // The plan does not depend on the order the mods were enabled in.
     {
@@ -493,7 +493,7 @@ fn a_state_of_the_previous_version_is_read_and_restored() {
     assert_eq!(records.len(), 2);
     for m in ["a", "b"] {
         assert!(
-            !s.record(m).is_current(0, LOCALE, &mod_content_id(&s.mod_path(m))),
+            !s.record(m).is_current(LOCALE, &mod_content_id(&s.mod_path(m))),
             "{m} is applied again by the next sync"
         );
     }
@@ -581,15 +581,18 @@ fn a_repair_without_the_record_then_apply_and_restore_gives_stock() {
 #[test]
 fn a_repair_of_the_same_version_is_noticed() {
     let s = Stage::shared("repair_noticed", 3);
-    assert!(game_repair_notice(&s.fk.state).is_none(), "nothing applied");
+    assert_eq!((lost_files(&s.fk.state), changed_files(&s.fk.state).len()), (0, 0), "nothing applied");
     s.apply(&["a", "b"]).unwrap();
-    assert!(game_repair_notice(&s.fk.state).is_none());
+    assert_eq!(lost_files(&s.fk.state), 0);
+    let files = changed_files(&s.fk.state);
+    let not_stock = |p: &&PathBuf| s.stock.get(*p).is_some_and(|b| fs::read(p).unwrap() != **b);
+    assert!(files[0].ends_with("active_state.json") && files.len() > 1 && files[1..].iter().all(|p| not_stock(&p)));
     assert!(s.remove("b"));
-    assert!(game_repair_notice(&s.fk.state).is_none(), "one mod removed");
+    assert_eq!(lost_files(&s.fk.state), 0, "one mod removed");
     repair(&s, false);
     let index = GameIndex::build(&s.fk.game).unwrap();
     assert!(game_patch_notice(&s.fk.state, index.fingerprint()).is_none(), "the same version");
-    assert!(game_repair_notice(&s.fk.state).unwrap().contains("repaired"));
+    assert_eq!(lost_files(&s.fk.state), changed_files(&s.fk.state).len() - 1);
 }
 
 /// The slots of a part are backed up in one file. One damaged backup in it keeps that slot (and the

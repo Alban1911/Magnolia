@@ -43,7 +43,7 @@ pub use dds::tex_to_dds;
 pub use detail::detail_lost_by_halving;
 pub use opaque::opaque_dxt5_to_dxt1;
 pub use preview::tex_or_dds_to_png;
-pub use reduce::{compress_texture, is_uncompressed, reduce_texture, reduced_size, texture_size};
+pub use reduce::{compress_texture, is_uncompressed, reduce_texture, reduced_size, texture_size, whole_blocks};
 pub use resize::downscale_for_slot;
 pub use shrink::lossless_shrink_for_slot;
 

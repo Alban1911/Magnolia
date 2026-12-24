@@ -1,8 +1,13 @@
 //! What happens to a mod's files between loading the archive and planning it.
 //!
-//! [`prepare_mod`] runs on the freshly loaded mod each time it is opened (`stack_solver::open`), with the
-//! same `reduction`, so conditions and apply always see the same bytes. It must be a pure function of
-//! the mod, the stock install and `reduction`.
+//! [`repair_mod`] and [`prepare_mod`] run on the freshly loaded mod each time it is opened
+//! (`stack_solver::open`), with the same `reduction`, so conditions and apply always see the same bytes. They
+//! must be pure functions of the mod, the stock install and `reduction`.
+//!
+//! A mod made for an older version of the game is repaired first: its values get the types of the installed one
+//! ([`outdated`]), and links to BINs the game has under another name now lead there again ([`links`]). A sound
+//! package the mod ships empty becomes one without sounds ([`empty`]), and a texture of a size no GPU takes gets
+//! the next one that is ([`whole_blocks`]).
 //!
 //! Step 0 (always): files that cannot go into their stock slot as they are get their smaller
 //! lossless form ([`smaller_form`]): the slots of the containers are scarce, and a file half the
@@ -11,35 +16,64 @@
 //!   comparison is byte for byte;
 //! - a file that fits its stock slot as shipped: it is written there and needs no other slot.
 //!
-//! A sound package the mod ships empty becomes one without sounds ([`empty`]).
-//!
 //! The same path shipped for several WADs with the same bytes keeps the same bytes: planners treat
 //! such copies as one file.
+//!
+//! What the skin BINs of a champion have in common goes into one BIN ([`share`]).
 //!
 //! Steps 1 to [`MAX_REDUCTION`] (only when the user allows it): large textures lose quality ([`reduce`]).
 
 use crate::files::norm_path;
 use crate::formats::mod_reader::{LoadedMod, ModEntry};
-use crate::formats::textures::opaque_dxt5_to_dxt1;
+use crate::formats::textures::{opaque_dxt5_to_dxt1, whole_blocks};
 use crate::formats::wad::{TocEntry, WadName};
 use crate::formats::wpk::share_duplicate_clips;
 use crate::game::index::{GameIndex, Readers};
 use crate::packing::fit::{fit_slot, SlotDims};
 use crate::planning::asset::with_path_locale;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use xxhash_rust::{xxh3::xxh3_128, xxh64::xxh64};
 
 mod empty;
+mod links;
+mod missing;
+mod outdated;
 mod pixels;
 mod reduce;
+mod share;
 
 pub use reduce::MAX_REDUCTION;
+
+/// What [`repair_mod`] found.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repairs {
+    /// Values and links brought up to date.
+    pub done: usize,
+    /// Values of an old type that could not be: the game skips them.
+    pub left: usize,
+    /// Files the mod's BINs name that neither it nor the game has.
+    pub missing: usize,
+}
+
+/// Bring the BINs of a mod made for an older version of the game up to date, in place.
+pub fn repair_mod(loaded: &mut LoadedMod, index: &GameIndex) -> Repairs {
+    let (values, left) = outdated::update_types(loaded, index);
+    let links = links::update_links(loaded, index);
+    Repairs { done: values + links, left, missing: missing::missing_files(loaded, index) }
+}
 
 /// Shrink the files of `loaded` in place. Returns one note per lossy change (empty at step 0).
 pub fn prepare_mod(loaded: &mut LoadedMod, index: &GameIndex, reduction: u8) -> Vec<String> {
     empty::fill_empty_packages(loaded, index);
+    loaded.entries.par_iter_mut().for_each(|e| {
+        if let Some(whole) = whole_blocks(&e.data) {
+            e.data = whole;
+        }
+    });
     shrink_lossless(loaded, index);
+    share::share_objects(loaded, index);
     match reduction.min(MAX_REDUCTION) as usize {
         0 => Vec::new(),
         step => reduce::reduce_textures(loaded, index, step),

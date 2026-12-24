@@ -1,8 +1,6 @@
 //! A champion's skin as a [`PartPlanner`].
 
 use super::checks::{skin_bank_ids, skin_chunks, skin_self_check};
-use super::deps::remap_missing_dependencies;
-use super::rename::rename_for_slot;
 use crate::apply::state::{
     container_warnings, container_writes, ContainerPayload, PartPlanner, PlannedPart, PreparedPart, StockSlotPatch,
 };
@@ -18,78 +16,50 @@ use crate::planning::skin::{PlanInput, SkinItems, SkinPlan, WriteKind};
 use crate::planning::stack_solver::view::PoolView;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
-use std::borrow::Cow;
-use std::collections::HashMap;
 
-/// The skin of one champion, analyzed: everything that does not depend on the containers.
+/// The skins of one champion, analyzed: everything that does not depend on the containers.
 pub(crate) struct SkinPart<'e> {
-    /// The part's entries as planned (and written): when the mod's skin BIN is applied to another
-    /// slot, its skin objects and the links to them renamed for that slot ([`rename_for_slot`]).
-    pub(super) loaded: Cow<'e, LoadedMod>,
+    /// The part's entries.
+    pub(super) loaded: &'e LoadedMod,
     index: &'e GameIndex,
     live: &'e LiveEnv<'e>,
     pub(super) an: SkinAnalysis,
-    /// Remapped stale dependencies ([`remap_missing_dependencies`]).
-    extra_redirects: HashMap<u64, String>,
     items: SkinItems,
     /// Notes that hold wherever the skin is placed.
     pub(super) notes: Vec<String>,
-    /// `<champion> skin<N>`.
+    /// See [`SkinAnalysis::who`].
     who: String,
 }
 
 impl<'e> SkinPart<'e> {
-    /// Analyze the skin of `champion` for the user's stock skin `skin_id`. `loaded` must hold exactly
-    /// the part's entries (`asset::skin_claim`). Fails with an `UNHANDLED:` error when the part has files
-    /// it must place but cannot.
+    /// Analyze the skins of `champion`. `loaded` must hold exactly the part's entries
+    /// (`asset::skin_claim`). Fails with an `UNHANDLED:` error when the part has files it must place but
+    /// cannot.
     pub(crate) fn new(
         loaded: &'e LoadedMod,
         champion: &str,
-        skin_id: u32,
         index: &'e GameIndex,
         live: &'e LiveEnv<'e>,
     ) -> Result<SkinPart<'e>> {
         let champion = champion.to_ascii_lowercase();
         let locale = client_locale(index, &live.locale);
-        let (loaded, rename_note) = rename_for_slot(loaded, &champion, skin_id, index)?;
-        let an = analyze_skin(&loaded, &champion, skin_id, &locale, index)?;
+        let an = analyze_skin(loaded, &champion, &locale, index)?;
         if !an.leftover_entries.is_empty() {
-            let items: Vec<String> = an.leftover_entries.iter().map(|&i| an.entry_label(&loaded, i)).collect();
+            let items: Vec<String> = an.leftover_entries.iter().map(|&i| an.entry_label(loaded, i)).collect();
             bail!(unhandled_message(
                 &format!("files that are not part of {champion}'s skin were handed to the skin part (internal partition error)"),
                 &items
             ));
         }
-        let excluded: Vec<&str> = live.not_stock.iter().map(String::as_str).collect();
-        let (extra_redirects, dep_warnings) = remap_missing_dependencies(&an, &loaded, index, &excluded);
-        let items =
-            SkinItems::new(&PlanInput { an: &an, loaded: &loaded, index, live, extra_redirects: &extra_redirects })?;
-        let mut notes: Vec<String> = rename_note.into_iter().collect();
-        notes.extend(an.notes());
-        notes.extend(dep_warnings);
-        Ok(SkinPart {
-            loaded,
-            index,
-            live,
-            extra_redirects,
-            items,
-            notes,
-            who: format!("{champion} skin{skin_id}"),
-            an,
-        })
+        let items = SkinItems::new(&PlanInput { an: &an, loaded, index, live })?;
+        Ok(SkinPart { loaded, index, live, items, notes: an.notes(), who: an.who(), an })
     }
 }
 
 impl SkinPart<'_> {
     /// Place the skin in the slots of `view`.
     pub(super) fn place(&self, view: &PoolView) -> Result<SkinPlan> {
-        let input = PlanInput {
-            an: &self.an,
-            loaded: &self.loaded,
-            index: self.index,
-            live: self.live,
-            extra_redirects: &self.extra_redirects,
-        };
+        let input = PlanInput { an: &self.an, loaded: self.loaded, index: self.index, live: self.live };
         self.items
             .plan_in(&input, view)
             .with_context(|| format!("'{}' ({}) cannot be installed at 100%", self.loaded.meta.name, self.who))
@@ -98,7 +68,7 @@ impl SkinPart<'_> {
 
 impl PartPlanner for SkinPart<'_> {
     fn plan<'p>(&'p self, view: &PoolView<'p>) -> Result<PlannedPart<'p>> {
-        let (an, loaded, who) = (&self.an, &*self.loaded, &self.who);
+        let (an, loaded, who) = (&self.an, self.loaded, &self.who);
         let mut plan = self.place(view)?;
         let bank_ids = skin_bank_ids(&plan, an, loaded, self.live)?;
         let chunks = skin_chunks(&plan, an, loaded, self.index)?;
@@ -120,8 +90,8 @@ impl PartPlanner for SkinPart<'_> {
         }
         let count = |k: WriteKind| plan.stock_writes.iter().filter(|w| w.kind == k).count();
         let summary = format!(
-            "{who} <- mod skin{}.bin: {} claimed file(s); {} relocated, {} unchanged; stock writes: {} in place, {} rewritten stock BIN(s), {} stub(s)",
-            an.mod_skin_id,
+            "{who}: {} BIN(s), {} claimed file(s); {} relocated, {} unchanged; stock writes: {} in place, {} rewritten stock BIN(s), {} stub(s)",
+            an.skins.len(),
             an.files.len(),
             plan.relocated,
             plan.unchanged,
@@ -131,7 +101,7 @@ impl PartPlanner for SkinPart<'_> {
         );
         let (conts, dirs) = (view.conts.clone(), directives.clone());
         Ok(PlannedPart {
-            entry: (an.champion.clone(), an.skin_id),
+            label: an.champion.clone(),
             tag: an.champion.clone(),
             items: std::mem::take(&mut plan.items),
             levels: None,

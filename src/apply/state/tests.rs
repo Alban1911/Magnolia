@@ -144,7 +144,10 @@ fn directives_compare_in_canonical_form() {
     };
     let back: AppliedRecord = serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
     assert_eq!(back, rec);
-    assert_ne!(rec, AppliedRecord { skin_id: 3, ..rec.clone() });
+    // One written by a version that no longer has the skin.
+    let mut json = serde_json::to_value(&rec).unwrap();
+    json.as_object_mut().unwrap().remove("skin_id");
+    assert_eq!(serde_json::from_value::<AppliedRecord>(json).unwrap(), rec);
 }
 
 #[test]
@@ -324,14 +327,13 @@ fn applied_record_tracks_the_archive_content() {
         locale: "fr_FR".into(),
         ..AppliedRecord::default()
     };
-    let current = |r: &AppliedRecord| r.is_current(0, "fr_FR", &mod_content_id(&m));
+    let current = |r: &AppliedRecord| r.is_current("fr_FR", &mod_content_id(&m));
     assert!(current(&rec));
     fs::write(&m, b"other content").unwrap();
     assert!(!current(&rec));
     assert!(current(&AppliedRecord { content: String::new(), ..rec.clone() }), "older records have no identity");
     let now = AppliedRecord { content: mod_content_id(&m), ..rec };
     assert!(current(&now));
-    assert!(!current(&AppliedRecord { skin_id: 2, ..now.clone() }));
     assert!(!current(&AppliedRecord { locale: "en_US".into(), ..now.clone() }));
     // A mod applied by an older applier (or before versions: 0) is applied again.
     assert!(!current(&AppliedRecord { applier: 0, ..now.clone() }), "a record from before applier versions");

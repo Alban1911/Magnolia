@@ -11,8 +11,10 @@ use crate::apply::ui::UiPart;
 use crate::files::norm_path;
 use crate::formats::gamedata::GameDataModule;
 use crate::formats::mod_reader::LoadedMod;
+use crate::planning::asset::DetectedSkinBin;
 use crate::planning::classify::{split_mod, ClaimEnv, ModSplit, PartKind};
 use crate::planning::own_shader::CustomShader;
+use crate::planning::prepare::{prepare_mod, repair_mod, Repairs, MAX_REDUCTION};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +37,7 @@ pub(crate) struct OpenMod {
     /// What was done to its files before planning (`planning::prepare`), and notes about the mod as
     /// a whole.
     pub(crate) notes: Vec<String>,
+    repairs: Repairs,
     /// See [`ModConditions::spare_used`].
     pub(crate) spare_used: Vec<u64>,
     modules: Vec<GameDataModule>,
@@ -42,6 +45,8 @@ pub(crate) struct OpenMod {
     /// of its own for them.
     edited: HashSet<u64>,
     parts: Vec<ModPart>,
+    /// The skin BINs of the mod.
+    skins: Vec<DetectedSkinBin>,
     /// Lowercase `objectPath` keys of this mod's custom shaders (for stand-in sizing in `union_view`).
     shader_keys: Vec<String>,
     /// Path hash -> path, for the names of the locks.
@@ -98,25 +103,17 @@ impl OpenMod {
         let (mut loaded, files) = join::read(desc)?;
         let loose = loose_files(&loaded);
         let t1 = Instant::now();
-        let mut notes = crate::planning::prepare::prepare_mod(&mut loaded, env.index, desc.reduction);
+        let repairs = repair_mod(&mut loaded, env.index);
+        let mut notes = prepare_mod(&mut loaded, env.index, desc.reduction);
         if !notes.is_empty() {
             notes.insert(
                 0,
-                format!(
-                    "Texture quality lowered to make it fit (step {} of {})",
-                    desc.reduction,
-                    crate::planning::prepare::MAX_REDUCTION
-                ),
+                format!("Texture quality lowered to make it fit (step {} of {})", desc.reduction, MAX_REDUCTION),
             );
         }
         let t2 = Instant::now();
-        let claims = ClaimEnv {
-            index: env.index,
-            catalog: env.catalog,
-            locale: env.locale(),
-            skin_id: desc.skin_id,
-            not_stock: &env.live.not_stock,
-        };
+        let claims =
+            ClaimEnv { index: env.index, catalog: env.catalog, locale: env.locale(), not_stock: &env.live.not_stock };
         let parts_of = |loaded: &LoadedMod| {
             split_mod(loaded, &claims).with_context(|| format!("'{}' cannot be split into parts", desc.name))
         };
@@ -156,6 +153,7 @@ impl OpenMod {
             .enumerate()
             .map(|(i, k)| if *k == PartKind::Generic { split.external_refs(&loaded, i) } else { HashSet::new() })
             .collect();
+        let skins = std::mem::take(&mut split.parts.skin_bins);
         let shader_keys: Vec<String> = split.custom_shaders.iter().map(|s| s.key.clone()).collect();
         let custom_shaders = split.custom_shaders;
         // Every entry belongs to one part at most: its bytes move there.
@@ -215,11 +213,13 @@ impl OpenMod {
             desc: desc.clone(),
             meta_name: loaded.meta.name,
             content,
+            repairs,
             notes,
             spare_used,
             modules,
             edited,
             parts,
+            skins,
             shader_keys,
             names,
             loose,
@@ -242,8 +242,7 @@ impl OpenMod {
                 let planner: Result<Box<dyn PartPlanner + 'm>> = (|| {
                     Ok(match &p.kind {
                         PartKind::Skin { champion } => {
-                            Box::new(SkinPart::new(&p.loaded, champion, self.desc.skin_id, index, live)?)
-                                as Box<dyn PartPlanner + 'm>
+                            Box::new(SkinPart::new(&p.loaded, champion, index, live)?) as Box<dyn PartPlanner + 'm>
                         }
                         PartKind::MapGameData => Box::new(MapPart::new(&p.loaded, self.modules.clone(), index, live)?),
                         PartKind::UiGameData => {
@@ -296,7 +295,7 @@ impl OpenMod {
             parts.push(PartConditions {
                 kind: p.kind.clone(),
                 requirements: PartRequirements {
-                    label: plan.entry.0.clone(),
+                    label: plan.label.clone(),
                     items: plan.items,
                     levels: plan.levels,
                     shader_needs: plan.shader_needs,
@@ -336,7 +335,6 @@ impl OpenMod {
             mod_id: desc.id.clone(),
             mod_name: desc.name.clone(),
             mod_path: desc.mod_path.clone(),
-            skin_id: desc.skin_id,
             reduction: desc.reduction,
             without: desc.without.clone(),
             under: desc.under.clone(),
@@ -344,6 +342,7 @@ impl OpenMod {
             parts,
             locks,
             spare_used: self.spare_used.clone(),
+            repairs: self.repairs,
             warnings,
         })
     }

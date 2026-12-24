@@ -4,8 +4,9 @@ use super::checks::{Checked, Checking};
 use super::containers::CatalogNote;
 use super::jobs::JobStatus;
 use super::library::LibraryMod;
-use super::messages::Problem;
+use super::messages::{Outdated, Problem};
 use super::notes::Notes;
+use super::repair::Missing;
 use super::settings::UiSettings;
 use super::update::{Release, Setup};
 use crate::apply::state::{applied_by_another_copy, is_league_running};
@@ -41,8 +42,12 @@ pub(super) struct SharedApp {
     pub(super) checking: Mutex<Checking>,
     /// Library id -> why the mod can't be installed, as far as it was looked at.
     pub(super) refused: Mutex<HashMap<String, Problem>>,
+    /// Library id -> what its card says when it was made for an older version of the game.
+    pub(super) outdated: Mutex<HashMap<String, Outdated>>,
     /// Set at startup when the game was patched since the active mods were applied.
     pub(super) patch_notice: Mutex<Option<String>>,
+    /// Mods that are turned on are not in the game: [`super::repair`] puts them in when it can.
+    pub(super) missing: Mutex<Option<Missing>>,
     /// Game modes of the install (for the "Game modes I play" setting).
     pub(super) modes: Mutex<Vec<GameMode>>,
     /// Per active mod (normalized mod path): what its containers break in game modes the user
@@ -171,5 +176,6 @@ impl SharedApp {
     pub(super) fn clear_mod_notes(&self) {
         self.update_mode_warnings(|m| m.clear());
         self.update_mod_notes(|m| m.clear());
+        *self.missing.lock().unwrap() = None;
     }
 }

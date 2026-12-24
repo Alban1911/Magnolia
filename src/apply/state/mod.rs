@@ -42,14 +42,14 @@ pub use directives::{ApplyDirectives, ModDirectives, PartDirectives};
 use index::other_game_dir;
 pub use index::stock_index;
 pub(crate) use index::{applied_to_other_game_dir, pristine_index};
-pub(crate) use league::is_league_running;
+pub(crate) use league::{is_league_running, league_client};
 pub use part::PartRequirements;
 pub(crate) use part::{
     container_warnings, container_writes, view_tocs, ContainerPayload, PartPlanner, PlannedPart, PreparedPart,
 };
 pub use query::read_active_mod_mounts;
 pub(crate) use query::{
-    applied_by_another_copy, game_patch_notice, game_repair_notice, read_active_mods, read_applied_records,
+    applied_by_another_copy, changed_files, game_patch_notice, lost_files, read_active_mods, read_applied_records,
     read_mods_in_game, read_skipped_files, state_problem,
 };
 pub use remove::{remove_mod, restore_all};

@@ -36,7 +36,6 @@ fn skin_parts_one_per_champion_in_order() {
     let p = classify_mod(&m, None, &[]).unwrap();
     assert_eq!(p.parts, vec![PartKind::Skin { champion: "ahri".into() }, PartKind::Skin { champion: "zed".into() }]);
     assert_eq!(p.champions(), vec!["ahri", "zed"]);
-    assert_eq!(default_skin_id(&p.skin_bins), Some(0));
     assert_eq!(category(&m, &p, None), "skin");
     let keys: Vec<String> = p.parts.iter().map(PartKind::key).collect();
     assert_eq!(keys, vec!["skin:ahri", "skin:zed"]);
@@ -58,20 +57,6 @@ fn a_sub_characters_skin_bin_is_no_part_of_its_own() {
     assert_eq!(p.parts, vec![PartKind::Skin { champion: "annie".into() }, PartKind::Skin { champion: "zed".into() }]);
     let tib = p.skin_bins.iter().find(|b| b.character == "annietibbers").unwrap();
     assert_eq!(tib.champion, "annie");
-}
-
-#[test]
-fn default_skin_id_is_lowest_without_skin0() {
-    let m = loaded(
-        vec![
-            entry("zed.wad.client", "data/characters/zed/skins/skin12.bin", false, prop()),
-            entry("zed.wad.client", "data/characters/zed/skins/skin4.bin", false, prop()),
-        ],
-        None,
-    );
-    let p = classify_mod(&m, None, &[]).unwrap();
-    assert_eq!(default_skin_id(&p.skin_bins), Some(4));
-    assert_eq!(default_skin_id(&[]), None);
 }
 
 #[test]

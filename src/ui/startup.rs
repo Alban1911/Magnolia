@@ -118,7 +118,9 @@ pub(super) fn open(state_dir: &Path) -> Result<SharedApp> {
         files: Mutex::default(),
         checking: Mutex::default(),
         refused: Mutex::default(),
+        outdated: Mutex::default(),
         patch_notice: Mutex::new(patch_notice),
+        missing: Mutex::default(),
         modes: Mutex::new(mode_universe(index.as_ref())),
         mode_warnings: Mutex::new(read_or_default(&state_dir.join("mode_warnings.json"))),
         mod_notes: Mutex::new(read_or_default(&state_dir.join("mod_notes.json"))),
@@ -140,14 +142,6 @@ pub(super) fn adopt_applied_mods(app: &SharedApp) {
             continue;
         }
         let Ok(Imported::New(m) | Imported::Already(m)) = add_mod(app, path, false, true) else { continue };
-        // The skin it is applied to, not the one importing picks.
-        if applied.skin_id != m.skin_id {
-            let mut mods = app.mods.lock().unwrap();
-            if let Some(m) = mods.iter_mut().find(|x| x.id == m.id) {
-                m.skin_id = applied.skin_id;
-            }
-            let _ = app.save_library(&mods);
-        }
         log::info(format!("added the applied mod {} to the library", m.name));
     }
 }

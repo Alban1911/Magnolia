@@ -32,12 +32,14 @@ mod reader;
 mod ref_cache;
 mod refs;
 mod scan;
+mod types;
 
 use install::{compute_fingerprint, mtime_of, walk_wads, FoundWad};
 pub use reader::Readers;
 pub use refs::{BinRefs, RefTable, StockBinRef};
 pub use scan::{bin_reference_hashes, fixed_spelling, format_label, names_no_paths, path_names, scan_bin, scan_fixed};
 pub(crate) use scan::{path_key_bytes, texture_twin};
+pub(crate) use types::types_in;
 
 /// One installed WAD.
 #[derive(Debug, Clone)]
@@ -88,6 +90,8 @@ pub struct GameIndex {
     /// The unused TFT shaders of `ShaderCache.dx11.wad.client` (`planning::own_shader::spare_shaders`),
     /// once looked for.
     pub(crate) spare_shaders: OnceLock<Arc<Vec<crate::planning::own_shader::SpareShader>>>,
+    /// See [`GameIndex::champion_types`].
+    types: OnceLock<crate::formats::gamedata::ClassSchema>,
 }
 
 impl GameIndex {
@@ -135,6 +139,7 @@ impl GameIndex {
             stock: vec![false; n],
             spare: OnceLock::new(),
             spare_shaders: OnceLock::new(),
+            types: OnceLock::new(),
         })
     }
 
