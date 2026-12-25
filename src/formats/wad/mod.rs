@@ -27,7 +27,9 @@ mod name;
 mod toc;
 
 pub(crate) use entry::zstd_decompress;
-pub use entry::{decode, read_entry_from, read_head_from, read_raw_from, read_subchunk_toc, SubChunk};
+pub use entry::{
+    decode, read_entry_from, read_head_from, read_raw_from, read_subchunk_toc, ReadAhead, ReadAt, SubChunk, HEAD_SIZE,
+};
 pub use name::{canonical_locale, is_locale_segment, WadName};
 pub use toc::{read_toc, Toc, TocEntry};
 

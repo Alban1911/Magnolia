@@ -2,7 +2,7 @@
 
 use super::ref_cache::{decode_refs, encode_refs};
 use super::refs::{BinRefs, WadRefs};
-use super::scan::BinScan;
+use super::scan::{scan_bank, BinScan};
 use super::test_support::real_game_dir;
 use super::*;
 use crate::formats::propbin::{PropBin, KIND_U64};
@@ -189,6 +189,63 @@ fn scanner_sees_every_form_and_cache_round_trips() {
     let f = scan_fixed(&geo).unwrap();
     assert!(f.exact.binary_search(&xxh64(b"assets/maps/lightmaps/a/1.tex", 0)).is_ok());
     assert!(names_no_paths(b"TEX\0....") && names_no_paths(b"r3d2Mesh") && !names_no_paths(b"OEGM\x11\x00\x00\x00"));
+}
+
+/// What a WAD's files name is the same read ahead in large blocks as file by file, for every kind of file,
+/// small and large, whatever they lie between.
+#[test]
+fn files_read_ahead_name_the_same() {
+    use crate::planning::overrides::test_support::{bin_with_refs, fake_install, noise, tmp_root};
+    let part = |id: &[u8], data: &[u8]| [id, &(data.len() as u32).to_le_bytes(), data].concat();
+    // A bank whose one Play action names the bank 77, after the sounds.
+    let bank = |sounds: usize| {
+        let mut action = [1u32.to_le_bytes().as_slice(), &[3, 4], &9u32.to_le_bytes(), &[0, 0, 0, 4]].concat();
+        action.extend_from_slice(&77u32.to_le_bytes());
+        let hirc = [&1u32.to_le_bytes(), &[3][..], &(action.len() as u32).to_le_bytes(), &action].concat();
+        let head = [134u32.to_le_bytes(), 5u32.to_le_bytes()].concat();
+        [part(b"BKHD", &head), part(b"DATA", &noise(b"", sounds, 3)), part(b"HIRC", &hirc)].concat()
+    };
+    let map = |size: usize| {
+        let mut geo = noise(b"OEGM", size, 5);
+        geo.extend_from_slice(b"\x00\x1dASSETS/Maps/Lightmaps/A/1.tex\x00");
+        geo
+    };
+    let (small, large) = (3000, 700_000);
+    let files = vec![
+        ("a.dds", 0, noise(b"DDS ", 2 << 20, 1)),
+        ("a.bin", 3, bin_with_refs(&["assets/x.tex"], true)),
+        ("small.bnk", 0, bank(small)),
+        ("small.mapgeo", 3, map(small)),
+        ("large.bnk", 0, bank(large)),
+        ("packed.bnk", 3, bank(large)),
+        ("large.mapgeo", 0, map(large)),
+        ("b.dds", 0, noise(b"DDS ", 9 << 20, 2)),
+        ("b.bin", 0, bin_with_refs(&["assets/y.tex"], false)),
+    ];
+    let root = tmp_root("read_ahead");
+    let wad = "DATA/FINAL/Maps/Shipping/Map11.wad.client";
+    fake_install(&root, &[(wad, files.clone())]);
+    let gi = GameIndex::build(&root).unwrap();
+
+    let refs = gi.wad_refs(gi.id_of(wad).unwrap()).unwrap();
+    let names = |table: &RefTable, scan: &dyn Fn(&[u8]) -> Option<BinScan>, paths: &[&str]| {
+        assert_eq!(table.iter().len(), paths.len());
+        for path in paths {
+            let data = &files.iter().find(|(p, ..)| p == path).unwrap().2;
+            let row = table.iter().find(|r| r.bin_path_hash == wad::path_hash(path)).unwrap();
+            assert!(!row.refs.is_empty() && row.refs == scan(data).unwrap().refs, "{path}");
+        }
+    };
+    names(&refs.bins, &|d| Some(scan_bin(d)), &["a.bin", "b.bin"]);
+    names(&refs.fixed, &scan_fixed, &["small.mapgeo", "large.mapgeo"]);
+    names(&refs.banks, &scan_bank, &["small.bnk", "large.bnk", "packed.bnk"]);
+
+    // The entries themselves, in the order asked for.
+    let toc = gi.toc(wad).unwrap();
+    let entries: Vec<TocEntry> = files.iter().rev().map(|(p, ..)| *toc.get(wad::path_hash(p)).unwrap()).collect();
+    let read = gi.read_all(wad, &entries, |e, data| (e.path_hash, data.unwrap())).unwrap();
+    assert!(read.into_iter().eq(files.into_iter().rev().map(|(p, _, data)| (wad::path_hash(p), data))));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

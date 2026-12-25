@@ -3,14 +3,18 @@
 use super::{fetch_chunks, Manifest, NetStats};
 use crate::formats::wad::Toc;
 use crate::log;
+use crate::progress::Progress;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 use xxhash_rust::xxh3::xxh3_64;
+
+/// Usual size of a release manifest, which has to be downloaded before the WAD.
+const MANIFEST_SIZE: u64 = 20 << 20;
 
 /// Where the container WAD `wad_path` of `patch` is kept.
 pub fn cached_wad_path(cache_dir: &Path, patch: &str, wad_path: &str) -> PathBuf {
@@ -98,7 +102,8 @@ pub fn ensure_cached_wad(
     let mb = expected_size as f64 / 1_048_576.0;
     log::info(format!("downloading {wad_path} of patch {patch} ({mb:.1} MB)"));
 
-    let stats = NetStats::default();
+    let start = Instant::now();
+    let stats = NetStats::showing(Progress::start(format!("Downloading {mb:.0} MB"), MANIFEST_SIZE + expected_size));
     let manifest = Manifest::fetch(manifest_url, &stats)?;
     let target = manifest.file(full_path).ok_or_else(|| anyhow!("{full_path} not found in manifest {manifest_url}"))?;
     let bytes = fetch_chunks(&manifest.chunk_refs(&target.chunks)?, &stats)?;
@@ -119,6 +124,7 @@ pub fn ensure_cached_wad(
         f.sync_all()?;
     }
     fs::rename(&tmp, &dest)?;
+    log::info(format!("downloaded {wad_path} in {:.0} s", start.elapsed().as_secs_f64()));
     if let Ok(m) = fs::metadata(&dest) {
         if let Ok(t) = m.modified() {
             verified_files().lock().unwrap().insert(dest.clone(), (m.len(), t));

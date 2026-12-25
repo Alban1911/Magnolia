@@ -931,6 +931,22 @@ fn the_next_start_stops_what_was_left() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// While something takes long the button tells how far it is, not only that a job runs.
+#[test]
+fn a_long_job_shows_how_far_it_is() {
+    let (app, root) = test_app("progress");
+    let step = || page_state(&app)["job"]["step"].as_str().unwrap().to_string();
+    app.job.lock().unwrap().begin("Syncing…");
+    let reading = crate::progress::Progress::start("Reading", 4);
+    reading.add(1);
+    // Another test may have something under way as well.
+    assert!(step().ends_with('%'), "{}", step());
+    app.job.lock().unwrap().end();
+    assert_eq!(step(), "");
+    drop(reading);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A switch flipped while a sync runs that then fails gets its own pass, and the error stays.
 #[test]
 fn a_request_during_a_failing_sync_is_not_lost() {

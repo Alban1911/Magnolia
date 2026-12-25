@@ -9,7 +9,11 @@ impl GameIndex {
     /// The types found in the first skin of every champion, its animations and the character record, read
     /// once. No property has two types in an install, so any BIN with a property tells its type for all others.
     pub fn champion_types(&self) -> &ClassSchema {
-        self.types.get_or_init(|| {
+        if let Some(types) = self.types.get() {
+            return types;
+        }
+        // Outside `get_or_init`, as in `GameIndex::owner_index`.
+        let types = {
             let bins: Vec<(&str, String)> = (self.wads.iter())
                 .filter(|w| w.name.locale.is_none())
                 .filter_map(|w| Some((w.rel.as_str(), w.champion.as_deref()?)))
@@ -17,7 +21,8 @@ impl GameIndex {
                 .map(|(wad, c, bin)| (wad, format!("data/characters/{c}/{bin}.bin")))
                 .collect();
             types_in(bins.par_iter().filter_map(|(wad, path)| self.read_hash(wad, path_hash(path)).ok()?))
-        })
+        };
+        self.types.get_or_init(|| types)
     }
 }
 

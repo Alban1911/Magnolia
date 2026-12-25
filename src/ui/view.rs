@@ -7,6 +7,7 @@ use crate::apply::state::{read_mods_in_game, read_skipped_files, state_problem, 
 use crate::files::norm_path;
 use crate::game::livecheck;
 use crate::planning::classify::CATEGORIES;
+use crate::progress;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -23,7 +24,10 @@ fn active_entry_matches(a: &AppliedModEntry, m: &LibraryMod) -> bool {
 pub(super) fn page_state(app: &SharedApp) -> Value {
     let mods = app.mods.lock().unwrap().clone();
     let settings = app.settings.lock().unwrap().clone();
-    let job = app.job.lock().unwrap().clone();
+    let mut job = app.job.lock().unwrap().clone();
+    if let Some(far) = progress::text().filter(|_| job.running) {
+        job.step = far;
+    }
     let missing = *app.missing.lock().unwrap();
     let playing = app.league_running_cached();
     let active = match missing {

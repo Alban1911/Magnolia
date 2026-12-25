@@ -1,12 +1,20 @@
 //! What the files of each installed WAD reference: a table per WAD, computed once
 //! ([`super::ref_cache`] keeps it between runs), and the queries over it.
 
+use super::ahead::reads;
+use super::reader::WadReader;
 use super::scan::{names_no_paths, scan_bank, scan_bin, scan_fixed, BinScan};
 use super::GameIndex;
-use crate::formats::wad::{self, TocEntry};
+use crate::formats::wad::{self, ReadAt, TocEntry};
+use crate::log;
+use crate::progress::Progress;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+/// Of an entry larger than this only the start is read ahead: it is most likely a picture or a sound.
+const LARGE: u32 = 256 << 10;
 
 /// The kinds of files that name others.
 #[derive(Clone, Copy)]
@@ -139,7 +147,7 @@ impl GameIndex {
         Ok(&self.wad_refs(self.id_or_err(wad)?)?.bins)
     }
 
-    fn wad_refs(&self, id: u16) -> Result<&WadRefs> {
+    pub(super) fn wad_refs(&self, id: u16) -> Result<&WadRefs> {
         let slot = &self.refs[id as usize];
         if let Some(v) = slot.get() {
             return Ok(v);
@@ -147,6 +155,24 @@ impl GameIndex {
         // Outside `get_or_init`, as in `GameIndex::owner_index`.
         let v = self.cached_refs(id)?;
         Ok(slot.get_or_init(|| v))
+    }
+
+    /// Read what the files of `wads` name, for the first time and after each update of the game most of an
+    /// install: the page shows how far it is. A WAD that can't be read is told by who asks for it next.
+    pub(crate) fn read_refs(&self, wads: &[&str]) {
+        let mut todo: Vec<u16> = wads.iter().filter_map(|w| self.id_of(w)).collect();
+        todo.sort_unstable();
+        todo.dedup();
+        todo.retain(|&id| self.refs[id as usize].get().is_none());
+        let size = |id: u16| self.wads[id as usize].size;
+        let progress = Progress::start("Reading the game's files", todo.iter().map(|&id| size(id)).sum());
+        log::info("reading the game's files: first use, or the game was updated");
+        let start = Instant::now();
+        todo.par_iter().for_each(|&id| {
+            let _ = self.wad_refs(id);
+            progress.add(size(id));
+        });
+        log::info(format!("read the game's files in {:.0} s", start.elapsed().as_secs_f64()));
     }
 
     /// Stock BINs in `wads` that reference at least one hash of `targets` (WADs scanned in
@@ -241,19 +267,16 @@ impl GameIndex {
                 }
             }
         }
-        let scanned: Vec<Result<Option<(RefKind, BinScan)>>> = unique
-            .par_iter()
-            .map(|(e, _)| {
-                let head = reader.head(e, 8)?;
-                Ok(if head.starts_with(b"PROP") || head.starts_with(b"PTCH") {
-                    Some((RefKind::Bins, scan_bin(&reader.entry(e)?)))
-                } else if head.starts_with(b"BKHD") {
-                    scan_bank(&reader.entry(e)?).map(|s| (RefKind::Banks, s))
-                } else if names_no_paths(&head) {
-                    None
-                } else {
-                    scan_fixed(&reader.entry(e)?).map(|s| (RefKind::Fixed, s))
-                })
+        unique.sort_unstable_by_key(|(e, _)| e.off);
+        let wanted = |(e, _): &(&TocEntry, Vec<u64>)| {
+            let size = if e.csz > LARGE { wad::HEAD_SIZE } else { e.csz };
+            e.off as u64..e.off as u64 + size as u64
+        };
+        let scanned: Vec<Result<Option<(RefKind, BinScan)>>> = reads(unique.iter().map(wanted))
+            .into_par_iter()
+            .flat_map_iter(|(read, of)| {
+                let ahead = reader.ahead(read);
+                unique[of].iter().map(|(e, _)| scan(&reader, &ahead, e)).collect::<Vec<_>>()
             })
             .collect();
         let mut files: [Vec<(Vec<u64>, BinScan)>; 3] = Default::default();
@@ -268,4 +291,18 @@ impl GameIndex {
         let [bins, fixed, banks] = files.map(RefTable::new);
         Ok(WadRefs { bins, fixed, banks })
     }
+}
+
+/// What the entry `e` names, if it is of a kind that does.
+fn scan(reader: &WadReader, file: &impl ReadAt, e: &TocEntry) -> Result<Option<(RefKind, BinScan)>> {
+    let head = reader.head_from(file, e, 8)?;
+    Ok(if head.starts_with(b"PROP") || head.starts_with(b"PTCH") {
+        Some((RefKind::Bins, scan_bin(&reader.entry_from(file, e)?)))
+    } else if head.starts_with(b"BKHD") {
+        scan_bank(&reader.bank_from(file, e)?).map(|s| (RefKind::Banks, s))
+    } else if names_no_paths(&head) {
+        None
+    } else {
+        scan_fixed(&reader.entry_from(file, e)?).map(|s| (RefKind::Fixed, s))
+    })
 }

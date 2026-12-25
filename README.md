@@ -46,6 +46,8 @@ same publisher, installs it and opens Magnolia again. A copy that no setup insta
 - **Leave Magnolia open while you play**, minimized if you like. When it closes or Windows shuts down, it stops the patcher
   first; closed during a match, it does so after the match. After a power cut, it does so at the next start. To keep the
   mods in the game until you stop the patcher, turn off *Stop the patcher when Magnolia closes* in Settings.
+- **The first start and the first one after a League update take longer**: Magnolia reads the game's files once, in under
+  a minute on an SSD and in some minutes on a hard disk. The button at the top shows how far it is.
 - **A skin mod shows on the skins it was made for**: most replace the default skin of the champion, some every skin.
 - The gear on a mod's card renames it, changes its category and shows its notes.
 

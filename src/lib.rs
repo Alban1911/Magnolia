@@ -17,6 +17,7 @@ pub mod game;
 pub mod log;
 pub mod packing;
 pub mod planning;
+mod progress;
 pub mod ui;
 
 use std::path::PathBuf;

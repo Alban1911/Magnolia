@@ -3,25 +3,18 @@
 
 use crate::formats::gamedata::{harvest_ref_objects, ClassSchema};
 use crate::formats::propbin::BinObject;
-use crate::formats::wad::{self, Toc, TocEntry};
+use crate::formats::wad::{Toc, TocEntry};
 use crate::game::index::GameIndex;
 use anyhow::Result;
-use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// TOC entries of `rel` whose content starts with `PROP`/`PTCH` (one per physical chunk).
+/// TOC entries of the BINs of `rel` (one per physical chunk).
 fn prop_entries(index: &GameIndex, rel: &str) -> Result<Vec<TocEntry>> {
     let toc = index.toc(rel)?;
-    let reader = index.reader(rel)?;
     let mut seen: HashSet<u32> = HashSet::new();
-    let cands: Vec<TocEntry> = toc
-        .iter()
-        .filter(|e| matches!(e.typ, wad::TYPE_RAW | wad::TYPE_ZSTD | wad::TYPE_ZSTD_MULTI) && e.usz >= 16)
-        .filter(|e| seen.insert(e.off))
-        .copied()
-        .collect();
-    Ok(cands.into_par_iter().filter(|e| reader.head(e, 4).is_ok_and(|h| h == b"PROP" || h == b"PTCH")).collect())
+    let bins = index.bin_refs(rel)?.iter().filter_map(|b| toc.get(b.bin_path_hash));
+    Ok(bins.filter(|e| seen.insert(e.off)).copied().collect())
 }
 
 /// Decode every PROP/PTCH BIN of `wads` (in parallel) and hand each to `f`.
@@ -33,8 +26,7 @@ pub(super) fn for_each_bin<T: Send>(
     let mut out = Vec::new();
     for rel in wads {
         let entries = prop_entries(index, rel)?;
-        let reader = index.reader(rel)?;
-        out.par_extend(entries.par_iter().filter_map(|e| reader.entry(e).ok().map(|bin| f(e, &bin))));
+        out.extend(index.read_all(rel, &entries, |e, bin| Some(f(e, &bin.ok()?)))?.into_iter().flatten());
     }
     Ok(out)
 }

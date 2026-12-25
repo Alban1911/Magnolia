@@ -191,20 +191,20 @@ pub(super) fn unused_font_slots(
             .entries()
             .par_iter()
             .filter(|e| matches!(e.typ, wad::TYPE_RAW | wad::TYPE_ZSTD) && e.usz >= 12)
+            .filter(|e| names.contains_key(&e.path_hash) && !used.contains(&e.path_hash))
             .filter(|e| reader.head(e, 4).is_ok_and(|h| is_font(&h)))
             .copied()
             .collect();
         for e in fonts {
             let h = e.path_hash;
-            if used.contains(&h) || taken.contains(&h) || !seen.insert(h) {
+            if taken.contains(&h) || !seen.insert(h) {
                 continue;
             }
-            let Some(path) = names.get(&h) else { continue };
             let owners = stock_owners(index, h, &not_stock_refs);
             if owners.iter().any(|(rel, _)| !family.contains(rel)) {
                 continue;
             }
-            out.push(FontSlot { hash: h, path: path.clone(), owners });
+            out.push(FontSlot { hash: h, path: names[&h].clone(), owners });
         }
     }
     out.sort_by_key(|s| (s.owners.iter().map(|(_, e)| e.usz).min().unwrap_or(0), s.hash));

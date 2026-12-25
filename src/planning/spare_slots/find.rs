@@ -58,7 +58,9 @@ pub fn spare_slots(index: &GameIndex, locale: &str) -> Result<Vec<SpareSlot>> {
     let mounted: HashSet<&str> = league.iter().copied().collect();
     slots.retain(|h, (w, _)| index.owners_of(*h).iter().all(|o| o == w || !mounted.contains(o)));
 
-    let names = tft_names(index, &core, &slots);
+    let tft: Vec<&str> = index.wads().iter().map(|w| w.rel.as_str()).filter(|w| is_tft_wad(w)).collect();
+    index.read_refs(&[&league[..], &core, &tft].concat());
+    let names = tft_names(index, &core, &tft, &slots);
     slots.retain(|h, _| names.get(h).is_some_and(|n| is_hostable(n)));
     if slots.is_empty() {
         return Ok(Vec::new());
@@ -85,10 +87,9 @@ pub fn spare_slots(index: &GameIndex, locale: &str) -> Result<Vec<SpareSlot>> {
 }
 
 /// The TFT paths the install spells out, by hash, of `slots` and of the BINs in `core`: every path
-/// in the BINs of the core WADs and of TFT's own WADs, and the texture sheets the UI keeps under the
+/// in the BINs of the core WADs and of TFT's own WADs (`tft`), and the texture sheets the UI keeps under the
 /// folder of the screen they belong to. A WAD of TFT that cannot be read names nothing.
-fn tft_names(index: &GameIndex, core: &[&str], slots: &Slots) -> HashMap<u64, String> {
-    let tft = index.wads().iter().map(|w| w.rel.as_str()).filter(|w| is_tft_wad(w));
+fn tft_names(index: &GameIndex, core: &[&str], tft: &[&str], slots: &Slots) -> HashMap<u64, String> {
     let mut out: HashMap<u64, String> = HashMap::new();
     let mut folders: HashSet<String> = HashSet::new();
     let known: HashSet<u64> = core
@@ -96,32 +97,27 @@ fn tft_names(index: &GameIndex, core: &[&str], slots: &Slots) -> HashMap<u64, St
         .filter_map(|w| index.bin_refs(w).ok())
         .flat_map(|b| b.iter().map(|b| b.bin_path_hash).collect::<Vec<_>>())
         .collect();
-    for wad in core.iter().copied().chain(tft) {
+    for wad in core.iter().chain(tft).copied() {
         let (Ok(bins), Ok(toc)) = (index.bin_refs(wad), index.toc(wad)) else { continue };
-        let read = |h: u64| index.read_entry(wad, toc.get(h)?).ok();
-        let bins: Vec<u64> = bins.iter().map(|b| b.bin_path_hash).collect();
-        let found: Vec<_> = bins
-            .par_iter()
-            .filter_map(|&b| read(b))
-            .map(|data| {
-                let mut paths: Vec<(u64, String)> = Vec::new();
-                let mut dirs: Vec<String> = Vec::new();
-                for (h, p) in extract_bin_references(&data) {
-                    if !is_tft_path(&p) {
-                        continue;
-                    }
-                    if slots.contains_key(&h) || known.contains(&h) {
-                        paths.push((h, p));
-                    } else {
-                        dirs.extend(p.match_indices('/').map(|(i, _)| p[..i].to_string()).filter(|d| is_tft_path(d)));
-                    }
+        let bins: Vec<TocEntry> = bins.iter().filter_map(|b| toc.get(b.bin_path_hash).copied()).collect();
+        let found = index.read_all(wad, &bins, |_, data| {
+            let mut paths: Vec<(u64, String)> = Vec::new();
+            let mut dirs: Vec<String> = Vec::new();
+            for (h, p) in data.map(|data| extract_bin_references(&data)).unwrap_or_default() {
+                if !is_tft_path(&p) {
+                    continue;
                 }
-                dirs.sort_unstable();
-                dirs.dedup();
-                (paths, dirs)
-            })
-            .collect();
-        for (paths, dirs) in found {
+                if slots.contains_key(&h) || known.contains(&h) {
+                    paths.push((h, p));
+                } else {
+                    dirs.extend(p.match_indices('/').map(|(i, _)| p[..i].to_string()).filter(|d| is_tft_path(d)));
+                }
+            }
+            dirs.sort_unstable();
+            dirs.dedup();
+            (paths, dirs)
+        });
+        for (paths, dirs) in found.unwrap_or_default() {
             out.extend(paths);
             folders.extend(dirs);
         }

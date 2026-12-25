@@ -6,16 +6,58 @@ use anyhow::{bail, Context, Result};
 use std::cell::RefCell;
 use std::io::Read;
 
+/// Where the bytes of a WAD come from.
+pub trait ReadAt {
+    /// Fill `buf` with what is at `offset`.
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()>;
+}
+
+impl ReadAt for File {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        read_exact_at(self, buf, offset)
+    }
+}
+
+/// A WAD with a part of it read ahead: many small entries next to each other cost one read.
+pub struct ReadAhead<'a> {
+    file: &'a File,
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+impl<'a> ReadAhead<'a> {
+    /// `file` with the bytes `range` at hand. None are when they can't be read: whoever asks for them gets the
+    /// error.
+    pub fn new(file: &'a File, range: std::ops::Range<u64>) -> Self {
+        let mut bytes = vec![0u8; (range.end - range.start) as usize];
+        if read_exact_at(file, &mut bytes, range.start).is_err() {
+            bytes.clear();
+        }
+        ReadAhead { file, start: range.start, bytes }
+    }
+}
+
+impl ReadAt for ReadAhead<'_> {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        let here = offset.checked_sub(self.start).and_then(|at| self.bytes.get(at as usize..at as usize + buf.len()));
+        match here {
+            Some(bytes) => buf.copy_from_slice(bytes),
+            None => read_exact_at(self.file, buf, offset)?,
+        }
+        Ok(())
+    }
+}
+
 /// Read the stored (still compressed) chunk bytes of `e` from an open WAD file.
-pub fn read_raw_from(file: &File, e: &TocEntry) -> Result<Vec<u8>> {
+pub fn read_raw_from(file: &impl ReadAt, e: &TocEntry) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; e.csz as usize];
-    read_exact_at(file, &mut buf, e.off as u64)
+    file.read_at(&mut buf, e.off as u64)
         .with_context(|| format!("cannot read chunk {:016x} ({} B at {})", e.path_hash, e.csz, e.off))?;
     Ok(buf)
 }
 
 /// Read and decode entry `e` from an open WAD file (see [`decode`] for `subchunks`).
-pub fn read_entry_from(file: &File, e: &TocEntry, subchunks: Option<&[SubChunk]>) -> Result<Vec<u8>> {
+pub fn read_entry_from(file: &impl ReadAt, e: &TocEntry, subchunks: Option<&[SubChunk]>) -> Result<Vec<u8>> {
     let raw = read_raw_from(file, e)?;
     decode(&raw, e, subchunks)
 }
@@ -170,26 +212,29 @@ pub(super) fn zstd_first_block(raw: &[u8]) -> Option<Result<Vec<u8>, usize>> {
 }
 
 /// `Read` adapter over a byte range of a shared file using positional reads.
-struct RangeReader<'a> {
-    file: &'a File,
+struct RangeReader<'a, F> {
+    file: &'a F,
     pos: u64,
     end: u64,
 }
 
-impl Read for RangeReader<'_> {
+impl<F: ReadAt> Read for RangeReader<'_, F> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = ((self.end - self.pos) as usize).min(buf.len());
-        read_exact_at(self.file, &mut buf[..n], self.pos)?;
+        self.file.read_at(&mut buf[..n], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }
 }
 
+/// How much of a compressed entry is read to decode its first block: most are smaller.
+pub const HEAD_SIZE: u32 = 24 << 10;
+
 /// Decode only the first `n` bytes of entry `e` (fewer if the file is shorter), reading as little
 /// of the chunk as possible. Used to sniff file magics (e.g. find PROP BINs) without decoding
 /// whole textures. Type 4 entries whose first subchunk is stored raw are handled when
 /// `subchunks` is given.
-pub fn read_head_from(file: &File, e: &TocEntry, n: usize, subchunks: Option<&[SubChunk]>) -> Result<Vec<u8>> {
+pub fn read_head_from(file: &impl ReadAt, e: &TocEntry, n: usize, subchunks: Option<&[SubChunk]>) -> Result<Vec<u8>> {
     let want = n.min(e.usz as usize);
     let first_raw = match e.typ {
         TYPE_RAW => true,
@@ -199,17 +244,16 @@ pub fn read_head_from(file: &File, e: &TocEntry, n: usize, subchunks: Option<&[S
     };
     if first_raw {
         let mut buf = vec![0u8; want];
-        read_exact_at(file, &mut buf, e.off as u64)?;
+        file.read_at(&mut buf, e.off as u64)?;
         return Ok(buf);
     }
-    // Most first blocks are smaller than this.
-    let mut raw = vec![0u8; e.csz.min(24 << 10) as usize];
-    read_exact_at(file, &mut raw, e.off as u64)?;
+    let mut raw = vec![0u8; e.csz.min(HEAD_SIZE) as usize];
+    file.read_at(&mut raw, e.off as u64)?;
     let mut first = zstd_first_block(&raw);
     if let Some(Err(needed)) = first {
         let have = raw.len();
         raw.resize(needed.clamp(have, e.csz as usize), 0);
-        read_exact_at(file, &mut raw[have..], e.off as u64 + have as u64)?;
+        file.read_at(&mut raw[have..], e.off as u64 + have as u64)?;
         first = zstd_first_block(&raw);
     }
     if let Some(Ok(mut block)) = first {

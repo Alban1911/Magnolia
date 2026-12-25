@@ -1,8 +1,12 @@
 use super::cache::*;
-use super::download::plan_requests;
+use super::download::{http_get, plan_requests, side_by_side, NetStats};
 use super::parse::parse;
 use super::ChunkRef;
+use crate::progress::Progress;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A cached container of the right size but with corrupt data (or a TOC that is not the published one)
 /// is never used; it is downloaded again.
@@ -55,14 +59,14 @@ fn nearby_chunks_share_a_request() {
         chunk(2, 0, 10),
         chunk(1, 0, 1000),
         chunk(1, 1 << 20, 1 << 20),
-        chunk(1, 2 << 20, 15 << 20),
-        chunk(1, 17 << 20, 1),
+        chunk(1, 2 << 20, 3 << 20),
+        chunk(1, 5 << 20, 1),
     ];
     let mut reqs: Vec<_> = plan_requests(&refs).into_iter().map(|r| (r.chunks, r.start, r.end)).collect();
     reqs.sort();
     assert_eq!(
         reqs,
-        [(vec![1], 0, 10), (vec![2, 0], 0, 5100), (vec![3, 4], 1 << 20, 17 << 20), (vec![5], 17 << 20, (17 << 20) + 1),]
+        [(vec![1], 0, 10), (vec![2, 0], 0, 5100), (vec![3, 4], 1 << 20, 5 << 20), (vec![5], 5 << 20, (5 << 20) + 1)]
     );
 }
 
@@ -92,4 +96,79 @@ fn a_damaged_manifest_is_refused() {
     far.extend_from_slice(&u32::MAX.to_le_bytes());
     assert!(parse(&file(&far)).is_err());
     assert!(parse(&file(&empty)[..20]).is_err());
+}
+
+/// A server on this computer that gives one of `answers` to each request and is gone after the last. Its URL.
+fn serve(answers: Vec<Vec<u8>>) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = s.read(&mut request).unwrap();
+            s.write_all(&answer).unwrap();
+        }
+    });
+    url
+}
+
+/// An answer that says it has `length` bytes and gives `body`.
+fn answer(status: &str, length: usize, body: &[u8]) -> Vec<u8> {
+    let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+    [head.as_bytes(), body].concat()
+}
+
+/// A connection lost on the way: the bytes are asked for again, and count once.
+#[test]
+fn a_download_cut_short_is_tried_again() {
+    let body = vec![7u8; 100_000];
+    let part = "206 Partial Content";
+    let url = serve(vec![answer(part, body.len(), &body[..70_000]), answer(part, body.len(), &body)]);
+    let progress = Progress::start("Downloading", 200_000);
+    let stats = NetStats::showing(progress);
+    assert_eq!(http_get(&url, Some((5, 100_005)), &stats).unwrap(), body);
+    assert_eq!((stats.requests(), stats.bytes()), (1, 100_000));
+    assert_eq!(stats.shown().as_deref(), Some("Downloading… 50%"));
+}
+
+/// Without a connection only the first request takes its time. A server that says no is a connection.
+#[test]
+fn requests_end_at_once_without_a_connection() {
+    let error = |url: &str, stats: &NetStats| format!("{:#}", http_get(url, None, stats).unwrap_err());
+    let gone = {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        format!("http://{}/file", listener.local_addr().unwrap())
+    };
+    let stats = NetStats::default();
+    assert!(error(&gone, &stats).contains("failed"));
+    assert!(error(&gone, &stats).contains("not tried"));
+
+    let stats = NetStats::default();
+    let missing = || answer("404 Not Found", 0, b"");
+    let url = serve(vec![missing(), missing(), missing(), answer("200 OK", 2, b"ok")]);
+    assert!(error(&url, &stats).contains("404"));
+    assert_eq!(http_get(&url, None, &stats).unwrap(), b"ok");
+}
+
+#[test]
+fn requests_run_side_by_side_until_one_fails() {
+    let all: Vec<u32> = (0..100).collect();
+    let mut got = side_by_side(&all, |n| Ok(vec![*n, *n + 100])).unwrap();
+    got.sort_unstable();
+    assert_eq!(got, (0..200).collect::<Vec<_>>());
+    assert!(side_by_side(&[] as &[u32], |n| Ok(vec![*n])).unwrap().is_empty());
+
+    let started = AtomicUsize::new(0);
+    let failed = side_by_side(&all, |n| {
+        started.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if *n == 3 {
+            Err(anyhow::anyhow!("no"))
+        } else {
+            Ok(vec![*n])
+        }
+    });
+    assert_eq!(failed.unwrap_err().to_string(), "no");
+    assert!(started.load(Ordering::Relaxed) < 50);
 }

@@ -1,10 +1,12 @@
 //! Reading the stock entries of installed WADs.
 
 use super::GameIndex;
-use crate::formats::wad::{self, SubChunk, TocEntry};
+use crate::formats::u32_at;
+use crate::formats::wad::{self, ReadAhead, ReadAt, SubChunk, TocEntry};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::fs::File;
+use std::ops::Range;
 use std::sync::{Arc, RwLock};
 
 /// An open installed WAD ([`GameIndex::reader`]): decoded entries and decoded heads (magic
@@ -27,26 +29,65 @@ impl WadReader<'_> {
         &self.index.wads[self.id as usize].rel
     }
 
+    /// The WAD with the bytes `range` at hand, for [`WadReader::entry_from`] and
+    /// [`WadReader::head_from`].
+    pub(super) fn ahead(&self, range: Range<u64>) -> ReadAhead<'_> {
+        ReadAhead::new(&self.file, range)
+    }
+
     /// The decoded entry `e`.
     pub fn entry(&self, e: &TocEntry) -> Result<Vec<u8>> {
+        self.entry_from(&self.file, e)
+    }
+
+    pub(super) fn entry_from(&self, file: &impl ReadAt, e: &TocEntry) -> Result<Vec<u8>> {
         match self.index.original(self.id, e) {
             Some(raw) => wad::decode(raw, e, self.subs())
                 .with_context(|| format!("decoding the original bytes of {:016x} in {}", e.path_hash, self.rel())),
-            None => wad::read_entry_from(&self.file, e, self.subs())
+            None => wad::read_entry_from(file, e, self.subs())
                 .with_context(|| format!("reading {:016x} from {}", e.path_hash, self.rel())),
         }
     }
 
     /// The first `n` decoded bytes of `e` (fewer if it is shorter), decoding as little as possible.
     pub fn head(&self, e: &TocEntry, n: usize) -> Result<Vec<u8>> {
+        self.head_from(&self.file, e, n)
+    }
+
+    pub(super) fn head_from(&self, file: &impl ReadAt, e: &TocEntry, n: usize) -> Result<Vec<u8>> {
         match self.index.original(self.id, e) {
             Some(raw) => {
                 let mut d = wad::decode(raw, e, self.subs())?;
                 d.truncate(n);
                 Ok(d)
             }
-            None => wad::read_head_from(&self.file, e, n, self.subs()),
+            None => wad::read_head_from(file, e, n, self.subs()),
         }
+    }
+
+    /// The Wwise bank `e` without the sounds in it, when it is stored as it is: they make up nearly all of
+    /// a large one, and name nothing.
+    pub(super) fn bank_from(&self, file: &impl ReadAt, e: &TocEntry) -> Result<Vec<u8>> {
+        if e.typ != wad::TYPE_RAW || self.index.original(self.id, e).is_some() {
+            return self.entry_from(file, e);
+        }
+        let mut bank = Vec::new();
+        let (mut at, end) = (e.off as u64, e.off as u64 + e.csz as u64);
+        while at + 8 <= end {
+            let mut head = [0u8; 8];
+            file.read_at(&mut head, at)?;
+            let next = at + 8 + u32_at(&head, 4) as u64;
+            if next > end {
+                break;
+            }
+            if !head.starts_with(b"DATA") {
+                let start = bank.len();
+                bank.resize(start + (next - at) as usize, 0);
+                file.read_at(&mut bank[start..], at)?;
+            }
+            at = next;
+        }
+        Ok(bank)
     }
 }
 

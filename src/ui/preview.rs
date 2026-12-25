@@ -11,6 +11,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use xxhash_rust::xxh64::xxh64;
 
 /// File extension and bytes.
@@ -243,14 +245,37 @@ pub(super) fn portrait(app: &SharedApp, champion: &str) -> Option<Vec<u8>> {
     official_picture(app, &format!("{id}_portrait.jpg"), &[format!("tiles/{id}_0")])
 }
 
+/// What Data Dragon has at `path`. Once it does not answer it is not asked for some minutes: the page can't
+/// even ask how a job is doing while all its connections wait for pictures.
+fn data_dragon(path: &str) -> Option<Vec<u8>> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    static SILENT: Mutex<Option<Instant>> = Mutex::new(None);
+    if SILENT.lock().unwrap().is_some_and(|since| since.elapsed() < Duration::from_secs(300)) {
+        return None;
+    }
+    let agent = AGENT.get_or_init(|| {
+        let builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5));
+        builder.timeout_read(Duration::from_secs(10)).build()
+    });
+    let answer = agent.get(&format!("https://ddragon.leagueoflegends.com/{path}")).call();
+    let mut bytes = Vec::new();
+    match answer.map(|a| a.into_reader().read_to_end(&mut bytes)) {
+        Ok(Ok(_)) => Some(bytes),
+        Err(ureq::Error::Status(..)) => None,
+        _ => {
+            *SILENT.lock().unwrap() = Some(Instant::now());
+            None
+        }
+    }
+}
+
 /// The champions of the current patch by lower-case name, from Riot's Data Dragon: `"monkeyking"` and
 /// `"wukong"` are both `"MonkeyKing"`.
 fn fetch_champion_ids() -> Option<HashMap<String, String>> {
-    let get =
-        |url: &str| -> Option<Value> { serde_json::from_str(&ureq::get(url).call().ok()?.into_string().ok()?).ok() };
-    let versions = get("https://ddragon.leagueoflegends.com/api/versions.json")?;
+    let get = |path: &str| -> Option<Value> { serde_json::from_slice(&data_dragon(path)?).ok() };
+    let versions = get("api/versions.json")?;
     let latest = versions.get(0)?.as_str()?;
-    let champions = get(&format!("https://ddragon.leagueoflegends.com/cdn/{latest}/data/en_US/champion.json"))?;
+    let champions = get(&format!("cdn/{latest}/data/en_US/champion.json"))?;
     let mut ids = HashMap::new();
     for (id, info) in champions.get("data")?.as_object()? {
         ids.insert(id.to_ascii_lowercase(), id.clone());
@@ -302,9 +327,7 @@ fn official_picture(app: &SharedApp, file: &str, pictures: &[String]) -> Option<
         return Some(bytes);
     }
     pictures.iter().find_map(|picture| {
-        let url = format!("https://ddragon.leagueoflegends.com/cdn/img/champion/{picture}.jpg");
-        let mut bytes = Vec::new();
-        ureq::get(&url).call().ok()?.into_reader().read_to_end(&mut bytes).ok()?;
+        let bytes = data_dragon(&format!("cdn/img/champion/{picture}.jpg"))?;
         (bytes.len() > 1024).then(|| {
             let _ = fs::write(&cached, &bytes);
             bytes

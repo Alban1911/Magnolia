@@ -10,6 +10,7 @@ use crate::formats::wad::{path_hash, TocEntry};
 use crate::game::index::GameIndex;
 use crate::game::livecheck::fixed_mount_order;
 use crate::planning::spare_slots::{edit_strings, names_mostly_tft};
+use crate::progress::Progress;
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -88,31 +89,37 @@ pub(super) fn used_by_league(
     if scan.wanted.is_empty() {
         return Ok(used);
     }
+    let progress = Progress::start("Reading the game's shaders", league.len() as u64);
     let per_wad: Vec<Result<Vec<u32>>> = league
         .par_iter()
         .map(|&wad| {
+            progress.add(1);
             let bins = index.bin_refs(wad)?;
             if bins.is_empty() {
                 return Ok(Vec::new());
             }
             let toc = index.toc(wad)?;
-            let reader = index.reader(wad)?;
             let is_core = core.contains(wad);
             // Entries sharing one chunk offset hold the same BIN bytes: scan each once.
             let mut seen_off: HashSet<u32> = HashSet::new();
-            let mut out = Vec::new();
+            let mut entries: Vec<TocEntry> = Vec::new();
+            let mut complete: HashSet<u64> = HashSet::new();
             for b in bins.iter() {
                 let Some(e) = toc.get(b.bin_path_hash).filter(|e| seen_off.insert(e.off)) else { continue };
-                let data = reader.entry(e)?;
+                entries.push(*e);
+                complete.extend(b.complete.then_some(e.path_hash));
+            }
+            let used = index.read_all(wad, &entries, |e, data| -> Result<Vec<u32>> {
+                let data = data?;
                 let hits = scan.hits(&data);
-                if hits.is_empty() || (is_core && b.complete && names_mostly_tft(&data)) {
-                    continue;
+                if hits.is_empty() || (is_core && complete.contains(&e.path_hash) && names_mostly_tft(&data)) {
+                    return Ok(Vec::new());
                 }
                 // The same bytes may be something else than a link, which a BIN decoded whole tells.
                 let links = bin_links(&data).map(|l| l.into_iter().filter(|h| scan.wanted.contains(h)).collect());
-                out.extend(links.unwrap_or(hits).iter().filter_map(|h| by_link.get(h)));
-            }
-            Ok(out)
+                Ok(links.unwrap_or(hits).iter().filter_map(|h| by_link.get(h)).copied().collect())
+            })?;
+            Ok(used.into_iter().collect::<Result<Vec<_>>>()?.concat())
         })
         .collect();
     for r in per_wad {
