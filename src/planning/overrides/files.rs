@@ -1,10 +1,11 @@
 //! The plan: every file written, where it goes, and what is left out.
 
+use super::banks::bank_id;
 use super::{label_of, FileKey};
 use crate::files::norm_path;
 use crate::formats::wad::{self, TocEntry};
-use crate::packing::fit::{bin_growth_upper_bound, BinGrowth, PayloadKind, PayloadSize};
-use crate::packing::pathsynth::MAX_SYNTH_LEN;
+use crate::packing::fit::{bank_ref_growth, bin_growth_upper_bound, BinGrowth, PayloadKind, PayloadSize};
+use crate::packing::pathsynth::{MAX_BANK_STEM, MAX_SYNTH_LEN, MIN_BANK_STEM};
 use crate::planning::own_shader::shader_rewrite_growth;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -160,6 +161,31 @@ impl<'a> PlannedFile<'a> {
         }
     }
 
+    /// A stock Wwise bank pulled in because its Play actions reference a relocated bank by ID.
+    pub(super) fn stock_bank(
+        wad_rel: &str,
+        entry: TocEntry,
+        data: Vec<u8>,
+        aliases: Vec<u64>,
+        placement: Placement,
+    ) -> PlannedFile<'a> {
+        PlannedFile {
+            label: label_of(wad_rel, None, entry.path_hash),
+            wad_rel: wad_rel.to_string(),
+            path_hash: entry.path_hash,
+            path: None,
+            content: xxh3_64(&data),
+            data: Cow::Owned(data),
+            input: None,
+            kind: PayloadKind::Bank,
+            placement,
+            referrers: Vec::new(),
+            stock_entry: Some(entry),
+            aliases,
+            edited: false,
+        }
+    }
+
     /// True for PROP/PTCH payloads.
     pub fn is_bin(&self) -> bool {
         self.kind == PayloadKind::Prop
@@ -234,6 +260,20 @@ impl OverridePlan<'_> {
     /// Every hash BINs may use to name a relocated file.
     pub(crate) fn relocated_keys(&self) -> HashSet<u64> {
         self.files.iter().flat_map(|f| f.moved_keys()).map(|k| k.0).collect()
+    }
+
+    /// Bank IDs of every relocated Wwise bank in the plan.
+    pub(crate) fn moved_bank_ids(&self) -> HashSet<u32> {
+        self.files.iter().filter(|f| f.is_relocated()).filter_map(|f| bank_id(&f.data)).collect()
+    }
+
+    /// How much file `i`, a Wwise bank, may grow (and shrink) when its references to `moved_ids`
+    /// are remapped after packing (`bank_ref_growth`).
+    pub(crate) fn bank_growth(&self, i: usize, moved_ids: &HashSet<u32>) -> (BinGrowth, u64) {
+        if self.files[i].kind != PayloadKind::Bank || moved_ids.is_empty() {
+            return (BinGrowth::default(), 0);
+        }
+        bank_ref_growth(&self.files[i].data, moved_ids, MIN_BANK_STEM, MAX_BANK_STEM)
     }
 
     /// How much file `i`, a BIN, may grow when it is rewritten for the relocated files (`keys`:

@@ -73,11 +73,12 @@ mod roles;
 mod slots;
 mod warnings;
 
-pub use banks::{bank_id, bank_id_blockers, bank_id_map, with_bank_refs};
+pub use banks::{bank_id, bank_id_blockers, bank_id_map, referencing_banks, with_bank_refs, BankReferrers};
 pub use chunks::{shared_chunks, ChunkWrite, SharedChunks};
 pub use env::{OverrideInput, PlanEnv};
 pub use files::{OverridePlan, Placement, PlannedFile};
 pub use finalize::{finalize_container, finalize_stock};
+pub use fits::in_place_fit_grown;
 pub use given::{Given, Stored};
 pub use planner::plan;
 pub use referrers::{relocation_referrers_many, RelocationReferrers};

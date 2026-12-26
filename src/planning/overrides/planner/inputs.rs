@@ -75,6 +75,21 @@ impl Planner<'_, '_> {
         let (mut resolved, mapped): (Vec<_>, Vec<_>) = resolved.into_iter().partition(|(_, r)| r.mapped_from.is_none());
         let mapped = self.keep_one_language(mapped);
         self.add_mapped(mapped, &mut resolved);
+        // Apply base <-> locale twin-WAD fallbacks where no other input targets the twin entry
+        // directly (e.g. voice-over files a mod packed into `<champ>.wad.client`).
+        let taken: HashSet<FileKey> = resolved.iter().map(|(_, r)| key(r)).collect();
+        for (_, r) in &mut resolved {
+            if r.stock.is_none() {
+                if let Some(t) = r.twin.take() {
+                    if !taken.contains(&(norm_path(&t.wad_rel), t.path_hash)) {
+                        r.wad_rel = t.wad_rel;
+                        r.path_hash = t.path_hash;
+                        r.path = t.path;
+                        r.stock = Some(t.stock);
+                    }
+                }
+            }
+        }
         resolved.sort_by_key(|(i, _)| *i);
         self.mod_files = resolved.iter().map(|(i, r)| (key(r), *i)).collect();
         Ok(resolved)

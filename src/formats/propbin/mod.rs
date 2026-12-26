@@ -21,7 +21,10 @@ mod pad;
 mod rewrite;
 mod tree;
 
-pub use bank::{bnk_referenced_bank_ids, pad_bnk_exact, retarget_bnk, retarget_bnk_refs, wwise_hash};
+pub use bank::{
+    bank_stem, bnk_referenced_bank_ids, bnk_stid_entries, pad_bnk_exact, retarget_bnk, retarget_bnk_refs, wwise_hash,
+    BankTarget,
+};
 pub use container::{build_ptch_stub_bin, build_stub_bin, build_stub_bin_for, BinPatch, PropBin};
 pub use pad::{pad_prop_exact, DUMMY_OVERHEAD, DUMMY_STRING_MAX};
 pub use rewrite::{extract_all_file_hashes, path_strings, texture_path_variants};

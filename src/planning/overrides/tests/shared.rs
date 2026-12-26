@@ -6,13 +6,21 @@ use std::collections::BTreeSet;
 
 #[test]
 fn moved_banks_take_their_bank_id_references_along() {
-    use crate::formats::propbin::{bnk_referenced_bank_ids, tests::bank, wwise_hash};
+    use crate::formats::propbin::{
+        bnk_referenced_bank_ids, bnk_stid_entries,
+        tests::{bank, with_stid},
+        wwise_hash, BankTarget,
+    };
     let root = tmp_root("plan_bank");
-    let (a_path, b_path) = ("assets/sounds/shared/a_events.bnk", "assets/sounds/shared/b_events.bnk");
-    let (a_id, b_id) = (wwise_hash("a_events"), wwise_hash("b_events"));
+    let (a_path, b_path, c_path) =
+        ("assets/sounds/shared/a_events.bnk", "assets/sounds/shared/b_events.bnk", "assets/sounds/shared/c_events.bnk");
+    let (a_id, b_id, c_id) = (wwise_hash("a_events"), wwise_hash("b_events"), wwise_hash("c_events"));
     let install = |b_refs_a: bool| {
-        let b =
-            if b_refs_a { bank(145, b_id, &[(b_id, 0, 0), (a_id, 0, 0)]) } else { bank(145, b_id, &[(b_id, 0, 0)]) };
+        let b = if b_refs_a {
+            with_stid(bank(145, b_id, &[(b_id, 0, 0), (a_id, 0, 0)]), &[(a_id, "a_events")])
+        } else {
+            bank(145, b_id, &[(b_id, 0, 0)])
+        };
         fake_install(
             &root,
             &[(
@@ -20,7 +28,7 @@ fn moved_banks_take_their_bank_id_references_along() {
                 vec![
                     (a_path, 3, bank(145, a_id, &[(a_id, 0, 0)])),
                     (b_path, 3, b),
-                    ("data/shared/sounds.bin", 3, bin_with_refs(&[a_path], true)),
+                    ("data/shared/sounds.bin", 3, bin_with_refs(&[a_path, b_path], true)),
                 ],
             )],
         );
@@ -29,26 +37,119 @@ fn moved_banks_take_their_bank_id_references_along() {
     let mut big_a = bank(145, a_id, &[(a_id, 0, 0)]);
     big_a.extend(noise(b"PAD!", 9000, 3));
     let ins_a = [input("shared.wad.client", a_path, &big_a)];
-    // A stock bank loading A by ID cannot follow: refused.
+
+    // Stock bank B references A with a STID entry shorter than a synthesized stem (8 < 27), so B
+    // outgrows its stock slot's `usz` and must relocate too: pulled in, relocated, and sounds.bin
+    // is rewritten for both A and B!
     install(true);
     let gi = GameIndex::build(&root).unwrap();
     let p = plan(&ins_a, &env_of(&gi)).unwrap();
-    let err = p.unhandled_error().expect("refused");
-    assert!(err.contains("changes its bank ID") && err.contains(&format!("{:016x}", wad::path_hash(b_path))), "{err}");
-    // When the mod ships its own (changed) B, B is remapped when written instead: no refusal.
-    let b_mod = bank(145, b_id, &[(a_id, 0, 0), (b_id, 0, 0)]);
-    let ins_ab = [input("shared.wad.client", a_path, &big_a), input("shared.wad.client", b_path, &b_mod)];
-    let p = plan(&ins_ab, &env_of(&gi)).unwrap();
     assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
-    // No stock bank references A: nothing to refuse.
+    assert!(
+        p.files.iter().any(|f| f.path_hash == wad::path_hash(b_path) && f.input.is_none() && f.is_relocated()),
+        "stock bank B should be pulled in and relocated: {:?}",
+        p.files.iter().map(|f| (&f.label, &f.placement)).collect::<Vec<_>>()
+    );
+    // Assign & finalize: both A and B get container slots, and B's Play action + STID follow A's
+    // new ID and stem while B's own ID and self Play action follow B's new slot.
+    let cw = container(vec![
+        cslot("assets/slot/a.bin", 3, 20_000, 18_000),
+        cslot("assets/slot/b.bin", 3, 20_000, 18_000),
+        cslot("assets/slot/bin.bin", 3, 20_000, 18_000),
+    ]);
+    let asg = assign(&p, &cw, true).unwrap().expect("fits");
+    assert_eq!(asg.bank_ids.len(), 2, "{:?}", asg.bank_ids);
+    let a_target = &asg.bank_ids[&a_id];
+    let b_target = &asg.bank_ids[&b_id];
+    let tocs = toc_of(&cw);
+    let writes = finalize_container(&p, &asg, &|h| tocs.get(&h).copied()).unwrap();
+    let b_slot =
+        asg.slots.iter().position(|s| p.files[s.files[0]].path_hash == wad::path_hash(b_path)).expect("B slot");
+    let b_written = writes.iter().find(|w| w.slot == b_slot).unwrap();
+    let b_dec = zstd::bulk::decompress(&b_written.bytes, b_written.entry.usz as usize + 64).unwrap();
+    assert_eq!(bank_id(&b_dec), Some(b_target.id));
+    assert_eq!(bnk_referenced_bank_ids(&b_dec), vec![b_target.id, a_target.id]);
+    assert_eq!(bnk_stid_entries(&b_dec), vec![(a_target.id, a_target.stem.clone())]);
+
+    // When stock bank B has NO STID (so remapping keeps its exact length) and fits its stock slot,
+    // B is pulled in and rewritten in place without needing a container slot or BIN rewrite.
+    fake_install(
+        &root,
+        &[(
+            "DATA/FINAL/Shared.wad.client",
+            vec![
+                (a_path, 3, bank(145, a_id, &[(a_id, 0, 0)])),
+                (b_path, 3, bank(145, b_id, &[(b_id, 0, 0), (a_id, 0, 0)])),
+                ("data/shared/sounds.bin", 3, bin_with_refs(&[a_path], true)),
+            ],
+        )],
+    );
+    let gi = GameIndex::build(&root).unwrap();
+    let p = plan(&ins_a, &env_of(&gi)).unwrap();
+    assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
+    assert!(
+        p.files.iter().any(|f| f.path_hash == wad::path_hash(b_path)
+            && f.input.is_none()
+            && matches!(f.placement, Placement::InPlace { .. })),
+        "stock bank B should stay in place when it still fits: {:?}",
+        p.files.iter().map(|f| (&f.label, &f.placement)).collect::<Vec<_>>()
+    );
+
+    // When stock bank B must relocate (STID grows) but NO BIN names B, relocating A is refused and
+    // B is cleaned out of the plan.
+    fake_install(
+        &root,
+        &[(
+            "DATA/FINAL/Shared.wad.client",
+            vec![
+                (a_path, 3, bank(145, a_id, &[(a_id, 0, 0)])),
+                (b_path, 3, with_stid(bank(145, b_id, &[(b_id, 0, 0), (a_id, 0, 0)]), &[(a_id, "a_events")])),
+                ("data/shared/sounds.bin", 3, bin_with_refs(&[a_path], true)),
+            ],
+        )],
+    );
+    let gi = GameIndex::build(&root).unwrap();
+    let p = plan(&ins_a, &env_of(&gi)).unwrap();
+    let err = p.unhandled_error().expect("refused when referencing stock bank has no BIN");
+    assert!(err.contains("changes its bank ID") && err.contains(&format!("{:016x}", wad::path_hash(b_path))), "{err}");
+    assert!(p.files.is_empty(), "orphaned stock files should be cleaned up: {:?}", p.files.len());
+
+    // 2-hop transitive chain (C -> B -> A, like Kai'Sa): relocating A pulls in B (relocated),
+    // which pulls in C (relocated), and sounds.bin is rewritten for all three.
+    fake_install(
+        &root,
+        &[(
+            "DATA/FINAL/Shared.wad.client",
+            vec![
+                (a_path, 3, bank(145, a_id, &[(a_id, 0, 0)])),
+                (b_path, 3, with_stid(bank(145, b_id, &[(b_id, 0, 0), (a_id, 0, 0)]), &[(a_id, "a_events")])),
+                (c_path, 3, with_stid(bank(145, c_id, &[(c_id, 0, 0), (b_id, 0, 0)]), &[(b_id, "b_events")])),
+                ("data/shared/sounds.bin", 3, bin_with_refs(&[a_path, b_path, c_path], true)),
+            ],
+        )],
+    );
+    let gi = GameIndex::build(&root).unwrap();
+    let p = plan(&ins_a, &env_of(&gi)).unwrap();
+    assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
+    for path in [a_path, b_path, c_path] {
+        assert!(
+            p.files.iter().any(|f| f.path_hash == wad::path_hash(path) && f.is_relocated()),
+            "{path} should be relocated"
+        );
+    }
+
+    // No stock bank references A: nothing pulled in.
     install(false);
     let gi = GameIndex::build(&root).unwrap();
     assert!(plan(&ins_a, &env_of(&gi)).unwrap().unplaceable.is_empty());
-    // The remap itself: A moved to a synthesized name; B's Play action follows, B's own ID stays.
+
+    // Direct remap helper check: HIRC Play action and STID both follow, own ID stays.
+    let b_mod = with_stid(bank(145, b_id, &[(a_id, 0, 0), (b_id, 0, 0)]), &[(a_id, "a_events")]);
     let ids = bank_id_map([(big_a.as_slice(), "assets/magnolia/x/abc_events.bnk")].into_iter());
-    assert_eq!(ids, [(a_id, wwise_hash("abc_events"))].into_iter().collect());
+    assert_eq!(ids, [(a_id, BankTarget::from_path("assets/magnolia/x/abc_events.bnk"))].into_iter().collect());
     let b_out = with_bank_refs(&b_mod, &ids);
     assert_eq!(bnk_referenced_bank_ids(&b_out), vec![wwise_hash("abc_events"), b_id]);
+    assert_eq!(bnk_stid_entries(&b_out), vec![(wwise_hash("abc_events"), "abc_events".to_string())]);
     assert_eq!(bank_id(&b_out), Some(b_id));
     assert!(matches!(with_bank_refs(b"not a bank", &ids), Cow::Borrowed(_)));
     std::fs::remove_dir_all(&root).ok();

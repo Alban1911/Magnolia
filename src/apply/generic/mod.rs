@@ -260,6 +260,7 @@ impl<'e> GenericPart<'e> {
     /// What the solver is told about the slots of `asg`.
     fn items(&self, asg: &SlotAssignment, shaders: &BTreeMap<String, String>) -> Vec<PoolItem> {
         let keys = self.plan.relocated_keys();
+        let moved_bank_ids = self.plan.moved_bank_ids();
         asg.slots
             .iter()
             .map(|s| {
@@ -270,7 +271,11 @@ impl<'e> GenericPart<'e> {
                     Placement::Relocated { raw_allowed, .. } if f.is_bin() => {
                         (f.size().grown(self.plan.rewrite_growth(i, &keys, shaders)), raw_allowed)
                     }
-                    Placement::Relocated { raw_allowed, .. } => (f.size(), raw_allowed),
+                    Placement::Relocated { raw_allowed, .. } => {
+                        let (g, shrink) = self.plan.bank_growth(i, &moved_bank_ids);
+                        let sz = if g.occurrences > 0 { f.size().grown_with_shrink(g, shrink) } else { f.size() };
+                        (sz, raw_allowed)
+                    }
                     _ => {
                         let bytes = &asg.bin_bytes[&i].0;
                         (PayloadSize::measure(bytes), raw_slot_ok(bytes, Some(".bin")))

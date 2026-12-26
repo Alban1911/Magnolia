@@ -30,6 +30,8 @@ const LOGO_PNG: &[u8] = include_bytes!("../../assets/magnolia.png");
 pub(super) const TOKEN_PLACEHOLDER: &str = "__MAGNOLIA_TOKEN__";
 /// The class of the page: `dark` or nothing.
 pub(super) const THEME_PLACEHOLDER: &str = "__MAGNOLIA_THEME__";
+/// The Discord invite opened by the header button.
+pub(super) const DISCORD_URL: &str = "https://discord.gg/p28UYChFns";
 
 /// A request that was refused: HTTP status and why.
 struct Refused(&'static str, String);
@@ -118,6 +120,10 @@ fn post(app: &Arc<SharedApp>, path: &str, body: &[u8]) -> Option<Result<Value, R
             if let Some(release) = &*app.update.lock().unwrap() {
                 explore("", Path::new(&release.page()));
             }
+            Ok(json!({ "ok": true }))
+        }
+        "/api/open-discord" => {
+            explore("", Path::new(DISCORD_URL));
             Ok(json!({ "ok": true }))
         }
         // An error of the page itself.

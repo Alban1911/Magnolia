@@ -71,7 +71,7 @@ impl ModDirectives {
 /// Version of what is written for given directives, part of every [`AppliedRecord`]: a mod applied
 /// by another version is applied again at the next sync. Bump it when the files written for the same
 /// mod and directives change.
-pub(super) const APPLIER_VERSION: u32 = 9;
+pub(super) const APPLIER_VERSION: u32 = 10;
 
 /// How one mod was applied, recorded per mod in the state. The GUI re-applies a mod only when the
 /// record is not current any more ([`AppliedRecord::is_current`]).

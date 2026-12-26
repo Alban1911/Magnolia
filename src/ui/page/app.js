@@ -652,6 +652,7 @@ document.getElementById('delConfirm').onclick = () => {
 // Buttons
 document.getElementById('importBtn').onclick = window.triggerImport;
 document.getElementById('reloadBtn').onclick = refresh;
+document.getElementById('discordBtn').onclick = () => api('POST', '/api/open-discord').catch(() => {});
 document.getElementById('folderBtn').onclick = () => api('POST', '/api/open-folder').catch(() => {});
 document.getElementById('disableAllBtn').onclick = () => act('/api/disable-all');
 document.getElementById('patcherBtn').onclick = () => {

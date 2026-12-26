@@ -95,8 +95,9 @@ file, stops the installation.
   a file of the mod.
 - **Shared data.** Some stock files share their stored data. When a mod changes one and ships the other unchanged, the
   unchanged one follows.
-- **Sound banks** that move get the ID their new path implies, and the mod's banks that load them follow. If a stock bank
-  loads one by its ID, the mod is refused.
+- **Sound banks** that move get the ID their new path implies, and every bank that loads them by ID — including stock
+  banks — is pulled in and updated to follow (both its Play actions and its `STID` string table). Only a stock bank loaded
+  in games without the moved bank is refused.
 
 ## Which containers are safe
 

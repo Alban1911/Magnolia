@@ -22,6 +22,11 @@ pub(super) struct Item {
     pub(super) raw_allowed: bool,
     pub(super) label: String,
     pub(super) refs_rewritten: usize,
+    /// Conservative `(growth, extra_shrink)` for a relocated bank whose references to other moved
+    /// banks will be remapped (`bank_ref_growth`).
+    pub(super) bank_growth: Option<(fit::BinGrowth, u64)>,
+    /// Original stock entry `(wad_rel, path_hash)` when pulled in from stock (e.g. a stock bank).
+    pub(super) stock_key: Option<(String, u64)>,
 }
 
 impl Item {
@@ -45,6 +50,8 @@ impl Item {
             raw_allowed: false,
             label,
             refs_rewritten,
+            bank_growth: None,
+            stock_key: None,
         }
     }
 
@@ -54,7 +61,20 @@ impl Item {
 
     /// Whether its bytes fit such a slot: the exact check, where the size is an estimate.
     pub(super) fn fits(&self, loaded: &LoadedMod, dims: SlotDims) -> bool {
-        fit::fit_slot(self.payload.bytes(loaded), dims).is_ok()
+        let data = self.payload.bytes(loaded);
+        let Some((g, shrink)) = self.bank_growth else {
+            return fit::fit_slot(data, dims).is_ok();
+        };
+        let mut size = PayloadSize::measure(data).grown_with_shrink(g, shrink);
+        let mut r = fit::fit(&size, dims);
+        for &level in [9].iter().chain(fit::slow_levels(data.len())) {
+            if !matches!(r, Err(fit::NoFit::CompressedTooLarge { .. })) || !fit::may_fit_tighter(&size, dims) {
+                break;
+            }
+            size = PayloadSize::measure_at(data, level).grown_with_shrink(g, shrink);
+            r = fit::fit(&size, dims);
+        }
+        r.is_ok()
     }
 
     /// What the solver is told about it.
@@ -174,6 +194,7 @@ impl<'v, 'c> Fill<'v, 'c> {
             label: it.label.clone(),
             refs_rewritten: it.refs_rewritten,
             min_level: fit::MEASURE_LEVEL,
+            stock_key: it.stock_key.clone(),
         });
         self.fills.len() - 1
     }

@@ -13,6 +13,33 @@ pub fn wwise_hash(text: &str) -> u32 {
     h
 }
 
+/// Lowercase bank stem (`assets/x/Foo_events.bnk` -> `"foo_events"`): what Wwise hashes for
+/// `dwSoundBankID` and stores in `STID` chunks.
+pub fn bank_stem(path: &str) -> String {
+    let fname = path.replace('\\', "/");
+    let base = fname.rsplit('/').next().unwrap_or(&fname);
+    base.strip_suffix(".bnk").unwrap_or(base).to_ascii_lowercase()
+}
+
+/// The new identity of a relocated Wwise sound bank: its bank ID (`wwise_hash(&stem)`) and its
+/// lowercase file stem (written into `STID` chunks when present).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankTarget {
+    /// New `BKHD` `dwSoundBankID`.
+    pub id: u32,
+    /// Lowercase stem without `.bnk` (empty leaves existing `STID` string bytes untouched).
+    pub stem: String,
+}
+
+impl BankTarget {
+    /// Target implied by a relocated bank's reference path.
+    pub fn from_path(path: &str) -> BankTarget {
+        let stem = bank_stem(path);
+        let id = wwise_hash(&stem);
+        BankTarget { id, stem }
+    }
+}
+
 /// Pad a Wwise `.bnk` (`BKHD`) to exact `target_size` bytes by extending the BKHD chunk with zeros
 /// (used before compressing into a `type 3` zstd slot).
 pub fn pad_bnk_exact(raw_bnk: &[u8], target_size: usize) -> Result<Vec<u8>> {
@@ -58,9 +85,7 @@ pub fn retarget_bnk(raw_bnk: &[u8], new_path: &str) -> Result<Vec<u8>> {
     if bkhd_size < 8 || 8 + bkhd_size > raw_bnk.len() {
         return Ok(raw_bnk.to_vec());
     }
-    let fname = new_path.replace('\\', "/");
-    let base = fname.rsplit('/').next().unwrap_or(&fname);
-    let new_stem = base.strip_suffix(".bnk").unwrap_or(base).to_ascii_lowercase();
+    let new_stem = bank_stem(new_path);
     let new_id = wwise_hash(&new_stem);
     let old_id = u32_at(raw_bnk, 12);
     if old_id == new_id {
@@ -163,26 +188,143 @@ fn play_bank_refs(bnk: &[u8]) -> Vec<usize> {
 /// Bank IDs referenced by the HIRC Play actions of a Wwise `.bnk`, one per Play action, in file
 /// order (a bank's own ID shows up here too).
 ///
-/// In stock champion WADs every `_events.bnk` Play action names the bank's own ID and `_audio.bnk` has
-/// no HIRC at all: no champion bank names its companion. Shared map banks (`Maps/Shipping/
-/// Common.wad.client`) do name other banks.
+/// `_audio.bnk` has no HIRC at all; most `_events.bnk` Play actions name the bank's own ID, while
+/// some champion SFX event banks and shared map event banks play events from other banks by ID
+/// (and list those external banks in their `STID` chunk).
 pub fn bnk_referenced_bank_ids(raw: &[u8]) -> Vec<u32> {
     play_bank_refs(raw).into_iter().map(|off| u32_at(raw, off)).collect()
 }
 
-/// Remap the bank IDs referenced by HIRC Play actions per `id_map` (old ID -> new ID), for when
-/// *other* banks were moved to new paths (a bank's ID is `wwise_hash` of its file stem). The
-/// bank's own `BKHD` ID is not touched (use [`retarget_bnk`] for that). Handles both the v134
-/// and the v145+ Play-action layouts. Non-bank input is returned unchanged.
-pub fn retarget_bnk_refs(raw: &[u8], id_map: &HashMap<u32, u32>) -> Vec<u8> {
-    let mut out = raw.to_vec();
-    if id_map.is_empty() {
-        return out;
+/// Parse a Wwise `STID` chunk body (`AKBKStringType_Bank`, type 1) into `(bank_id, name_bytes)`
+/// entries. Returns `None` if the layout is not type 1 or does not end cleanly at `body.len()`.
+fn parse_stid_body(body: &[u8]) -> Option<Vec<(u32, &[u8])>> {
+    if body.len() < 8 || u32_at(body, 0) != 1 {
+        return None;
     }
-    for off in play_bank_refs(raw) {
-        if let Some(new) = id_map.get(&u32_at(raw, off)) {
-            out[off..off + 4].copy_from_slice(&new.to_le_bytes());
+    let count = u32_at(body, 4) as usize;
+    let mut p = 8usize;
+    let mut entries = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        if p + 5 > body.len() {
+            return None;
         }
+        let sid = u32_at(body, p);
+        let slen = body[p + 4] as usize;
+        p += 5;
+        let end = p.checked_add(slen)?;
+        if end > body.len() {
+            return None;
+        }
+        entries.push((sid, &body[p..end]));
+        p = end;
+    }
+    (p == body.len()).then_some(entries)
+}
+
+/// `(bank_id, stem)` entries stored in the `STID` (string table ID) chunk(s) of a Wwise `.bnk`.
+pub fn bnk_stid_entries(raw: &[u8]) -> Vec<(u32, String)> {
+    if raw.len() < 16 || &raw[..4] != b"BKHD" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut q = 0usize;
+    while q + 8 <= raw.len() {
+        let sz = u32_at(raw, q + 4) as usize;
+        let Some(chunk_end) = (q + 8).checked_add(sz).filter(|&e| e <= raw.len()) else {
+            break;
+        };
+        if &raw[q..q + 4] == b"STID" {
+            if let Some(entries) = parse_stid_body(&raw[q + 8..chunk_end]) {
+                out.extend(entries.into_iter().map(|(id, name)| (id, String::from_utf8_lossy(name).into_owned())));
+            }
+        }
+        q = chunk_end;
     }
     out
+}
+
+/// Remap references to *other* banks moved to new paths (`old_id -> BankTarget`):
+/// - updates every HIRC Play action whose bank ID is in `id_map` (excluding the bank's own `BKHD`
+///   ID, which [`retarget_bnk`] updates), handling both the v134 and v145+ layouts;
+/// - updates any matching `STID` (type-1 bank string table) entries with the new ID and stem name
+///   (adjusting the `STID` chunk length when the stem length changes).
+///
+/// The bank's own `BKHD` ID and self-references are never touched. Non-bank input is returned
+/// unchanged.
+pub fn retarget_bnk_refs(raw: &[u8], id_map: &HashMap<u32, BankTarget>) -> Vec<u8> {
+    if id_map.is_empty() || raw.len() < 16 || &raw[..4] != b"BKHD" {
+        return raw.to_vec();
+    }
+    let own = u32_at(raw, 12);
+    let mut out = raw.to_vec();
+    for off in play_bank_refs(raw) {
+        let old = u32_at(raw, off);
+        if old != own {
+            if let Some(target) = id_map.get(&old) {
+                out[off..off + 4].copy_from_slice(&target.id.to_le_bytes());
+            }
+        }
+    }
+    // Check whether any STID chunk needs rewriting before rebuilding the chunk stream.
+    let mut stid_changes = false;
+    let mut q = 0usize;
+    while q + 8 <= out.len() {
+        let sz = u32_at(&out, q + 4) as usize;
+        let Some(chunk_end) = (q + 8).checked_add(sz).filter(|&e| e <= out.len()) else {
+            return out;
+        };
+        if &out[q..q + 4] == b"STID" {
+            if let Some(entries) = parse_stid_body(&out[q + 8..chunk_end]) {
+                if entries.iter().any(|(sid, _)| *sid != own && id_map.contains_key(sid)) {
+                    stid_changes = true;
+                    break;
+                }
+            }
+        }
+        q = chunk_end;
+    }
+    if !stid_changes {
+        return out;
+    }
+    let mut rebuilt = Vec::with_capacity(out.len() + 32);
+    let mut q = 0usize;
+    while q + 8 <= out.len() {
+        let sz = u32_at(&out, q + 4) as usize;
+        let Some(chunk_end) = (q + 8).checked_add(sz).filter(|&e| e <= out.len()) else {
+            rebuilt.extend_from_slice(&out[q..]);
+            return rebuilt;
+        };
+        if &out[q..q + 4] == b"STID" {
+            if let Some(entries) = parse_stid_body(&out[q + 8..chunk_end]) {
+                if entries.iter().any(|(sid, _)| *sid != own && id_map.contains_key(sid)) {
+                    let mut body = Vec::with_capacity(sz + 32);
+                    body.extend_from_slice(&1u32.to_le_bytes());
+                    body.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+                    for (sid, name) in entries {
+                        let (new_id, new_name) = match id_map.get(&sid).filter(|_| sid != own) {
+                            Some(t) if !t.stem.is_empty() && t.stem.len() <= u8::MAX as usize => {
+                                (t.id, t.stem.as_bytes())
+                            }
+                            Some(t) => (t.id, name),
+                            None => (sid, name),
+                        };
+                        body.extend_from_slice(&new_id.to_le_bytes());
+                        body.push(new_name.len() as u8);
+                        body.extend_from_slice(new_name);
+                    }
+                    rebuilt.extend_from_slice(b"STID");
+                    rebuilt.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                    rebuilt.extend_from_slice(&body);
+                    q = chunk_end;
+                    continue;
+                }
+            }
+        }
+        rebuilt.extend_from_slice(&out[q..chunk_end]);
+        q = chunk_end;
+    }
+    if q < out.len() {
+        rebuilt.extend_from_slice(&out[q..]);
+    }
+    rebuilt
 }

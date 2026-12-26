@@ -211,6 +211,18 @@ fn page_has_the_reduced_texture_toggle() {
     assert!(APP_JS.contains("stop_on_close: document.getElementById('stopOnClose').checked"));
 }
 
+/// The Discord button sits immediately to the left of Settings and opens the invite link.
+#[test]
+fn discord_button_is_left_of_settings() {
+    let discord = INDEX_HTML.find(r#"id="discordBtn""#).expect("discordBtn in index.html");
+    let settings = INDEX_HTML.find(r#"id="settingsBtn""#).expect("settingsBtn in index.html");
+    assert!(discord < settings, "discordBtn must appear before settingsBtn");
+    assert!(!INDEX_HTML[discord + 1..settings].contains("id=\""), "discordBtn must be directly left of settingsBtn");
+    assert!(APP_JS.contains("getElementById('discordBtn').onclick"));
+    assert!(APP_JS.contains("/api/open-discord"));
+    assert_eq!(DISCORD_URL, "https://discord.gg/p28UYChFns");
+}
+
 /// A refusal in plain words: the setting that may lift it only for size and while it is off, the
 /// technical message apart.
 #[test]

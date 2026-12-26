@@ -36,6 +36,10 @@ pub const fn synth_len(suffix: usize) -> usize {
 }
 /// Longest path [`slot_ref_path`] returns.
 pub const MAX_SYNTH_LEN: usize = synth_len(MAX_SUFFIX);
+/// Shortest file stem a synthesized `.bnk` path can have (the 16 solved characters, no role suffix).
+pub const MIN_BANK_STEM: usize = 16;
+/// Longest file stem a synthesized `.bnk` path can have (`16 + MAX_SUFFIX - ".bnk".len()`).
+pub const MAX_BANK_STEM: usize = 16 + MAX_SUFFIX - ".bnk".len();
 
 /// The suffix a synthesized reference keeps from the name it stands for: the Wwise
 /// bank role (`_audio.bnk`, `_events.bnk`, `_audio.wpk`, `_events.wpk`) or the file extension

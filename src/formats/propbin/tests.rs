@@ -257,7 +257,13 @@ fn bnk_refs_both_layouts() {
     for ver in [134u32, 145] {
         let raw = bank(ver, own, &[(other, 0, 0), (own, 2, 1), (third, 1, 0)]);
         assert_eq!(bnk_referenced_bank_ids(&raw), vec![other, own, third], "v{ver}");
-        let map: HashMap<u32, u32> = [(other, 0xAAAA_AAAA), (third, 0xBBBB_BBBB)].into();
+        let map: HashMap<u32, BankTarget> = [
+            (other, BankTarget { id: 0xAAAA_AAAA, stem: "aaa_events".into() }),
+            (third, BankTarget { id: 0xBBBB_BBBB, stem: "bbb_events".into() }),
+            // Own ID in the map must be ignored by retarget_bnk_refs (retarget_bnk owns it).
+            (own, BankTarget { id: 0xCCCC_CCCC, stem: "ccc_events".into() }),
+        ]
+        .into();
         let out = retarget_bnk_refs(&raw, &map);
         assert_eq!(out.len(), raw.len());
         assert_eq!(bnk_referenced_bank_ids(&out), vec![0xAAAA_AAAA, own, 0xBBBB_BBBB], "v{ver}");
@@ -266,7 +272,60 @@ fn bnk_refs_both_layouts() {
         let changed = out.iter().zip(&raw).filter(|(a, b)| a != b).count();
         assert!(changed <= 8, "v{ver}: {changed} bytes changed");
     }
-    assert_eq!(retarget_bnk_refs(b"not a bank", &[(1, 2)].into()), b"not a bank");
+    assert_eq!(retarget_bnk_refs(b"not a bank", &[(1, BankTarget { id: 2, stem: "x".into() })].into()), b"not a bank");
+}
+
+/// Helper: append a Wwise type-1 `STID` chunk listing `(id, stem)` entries.
+pub(crate) fn with_stid(mut raw: Vec<u8>, entries: &[(u32, &str)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (id, name) in entries {
+        body.extend_from_slice(&id.to_le_bytes());
+        body.push(name.len() as u8);
+        body.extend_from_slice(name.as_bytes());
+    }
+    raw.extend_from_slice(b"STID");
+    raw.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    raw.extend_from_slice(&body);
+    raw
+}
+
+#[test]
+fn bnk_refs_updates_stid_and_chunk_length() {
+    let own = wwise_hash("jhin_skin04_sfx_events");
+    let vo = wwise_hash("jhin_skin04_vo_events");
+    let keep = wwise_hash("other_kept_events");
+    let raw = with_stid(
+        bank(145, own, &[(own, 0, 0), (vo, 1, 0), (keep, 0, 0)]),
+        &[(vo, "Jhin_Skin04_VO_events"), (keep, "Other_Kept_events")],
+    );
+    assert_eq!(
+        bnk_stid_entries(&raw),
+        vec![(vo, "Jhin_Skin04_VO_events".to_string()), (keep, "Other_Kept_events".to_string())]
+    );
+    // Longer stem grows STID cleanly.
+    let target = BankTarget::from_path("assets/magnolia/0123456789abcdef_events.bnk");
+    let map: HashMap<u32, BankTarget> = [(vo, target.clone())].into();
+    let out = retarget_bnk_refs(&raw, &map);
+    assert_eq!(bnk_referenced_bank_ids(&out), vec![own, target.id, keep]);
+    assert_eq!(bnk_stid_entries(&out), vec![(target.id, target.stem.clone()), (keep, "Other_Kept_events".to_string())]);
+    assert_eq!(
+        out.len() as isize - raw.len() as isize,
+        target.stem.len() as isize - "Jhin_Skin04_VO_events".len() as isize
+    );
+
+    // Shorter stem shrinks STID cleanly.
+    let short = BankTarget::from_path("assets/magnolia/short.bnk");
+    let out_short = retarget_bnk_refs(&raw, &[(vo, short.clone())].into());
+    assert_eq!(
+        bnk_stid_entries(&out_short),
+        vec![(short.id, short.stem.clone()), (keep, "Other_Kept_events".to_string())]
+    );
+    assert_eq!(
+        out_short.len() as isize - raw.len() as isize,
+        short.stem.len() as isize - "Jhin_Skin04_VO_events".len() as isize
+    );
 }
 
 /// One object holding `field` (name + kind + value bytes), in a PROP v3 container.
@@ -481,7 +540,7 @@ fn fuzz_prop_and_bank_parsers_never_panic() {
             let _ = pad_prop_exact(&dd, dd.len() + 100, 7);
             let _ = retarget_bnk(&dd, "assets/x/y_events.bnk");
             let _ = bnk_referenced_bank_ids(&dd);
-            let _ = retarget_bnk_refs(&dd, &[(0x1111, 0x2222)].into());
+            let _ = retarget_bnk_refs(&dd, &[(0x1111, BankTarget { id: 0x2222, stem: "x_events".into() })].into());
             let _ = pad_bnk_exact(&dd, dd.len() + 50);
         });
         assert!(r.is_ok(), "panic on fuzz case {it} ({} B): {:02x?}", d.len(), &d[..d.len().min(64)]);

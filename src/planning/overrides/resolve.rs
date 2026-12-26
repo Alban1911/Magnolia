@@ -7,6 +7,15 @@ use crate::formats::wad::{TocEntry, WadName};
 use std::collections::HashSet;
 use xxhash_rust::xxh64::xxh64;
 
+/// Fallback stock slot in the base/locale twin WAD (e.g. voice files a mod packed in
+/// `<champ>.wad.client` whose stock slot lives in `<champ>.<locale>.wad.client`).
+pub(super) struct TwinSlot {
+    pub(super) wad_rel: String,
+    pub(super) path_hash: u64,
+    pub(super) path: Option<String>,
+    pub(super) stock: TocEntry,
+}
+
 /// The stock file an input goes over.
 pub(super) struct Resolved {
     pub(super) wad_rel: String,
@@ -16,6 +25,9 @@ pub(super) struct Resolved {
     /// The mod WAD's locale when it was mapped to the client locale (`None`: it is the client's, or
     /// the WAD is not localized).
     pub(super) mapped_from: Option<String>,
+    /// Stock entry in the base/locale twin WAD when `stock` is `None` (applied in `resolve_inputs`
+    /// unless another input targets that twin entry directly).
+    pub(super) twin: Option<TwinSlot>,
 }
 
 /// Why an override cannot be resolved to an installed stock WAD.
@@ -31,10 +43,30 @@ impl From<String> for ResolveError {
     }
 }
 
+/// Look up `path_hash` in `toc`, trying locale-segment variants of `path` when absent.
+fn lookup_in_toc(
+    toc: &crate::formats::wad::Toc,
+    path_hash: u64,
+    path: Option<&str>,
+    locales: &[&str],
+) -> (u64, Option<String>, Option<TocEntry>) {
+    let mut hash = path_hash;
+    let mut resolved_path = path.map(str::to_string);
+    if let Some(p) = path.filter(|_| !toc.contains(hash)) {
+        let held = locale_variants(p, locales).into_iter().map(|v| (xxh64(v.as_bytes(), 0), v));
+        if let Some((h, v)) = held.into_iter().find(|(h, _)| toc.contains(*h)) {
+            hash = h;
+            resolved_path = Some(v);
+        }
+    }
+    let stock = toc.get(hash).copied();
+    (hash, resolved_path, stock)
+}
+
 pub(super) fn resolve(inp: &OverrideInput, env: &PlanEnv) -> Result<Resolved, ResolveError> {
     let name = WadName::parse(inp.wad).ok_or_else(|| format!("'{}' is not a WAD file name", inp.wad))?;
     let client = &env.locale;
-    let mapped_from = name.locale.filter(|l| !l.eq_ignore_ascii_case(client));
+    let mapped_from = name.locale.as_deref().filter(|l| !l.eq_ignore_ascii_case(client)).map(str::to_string);
     let file = match &mapped_from {
         Some(_) => format!("{}.{client}.wad.client", name.stem),
         None => name.file_lower,
@@ -52,19 +84,29 @@ pub(super) fn resolve(inp: &OverrideInput, env: &PlanEnv) -> Result<Resolved, Re
         );
     }
     let toc = env.index.toc(&rel).map_err(|e| format!("cannot read {rel}: {e:#}"))?;
-    let mut path_hash = inp.path_hash;
-    let mut path = inp.path.map(norm_path);
-    if let Some(p) = path.as_deref().filter(|_| !toc.contains(path_hash)) {
-        let mut locales = vec![client.as_str(), REFERENCE_LOCALE];
-        locales.extend(mapped_from.as_deref());
-        let held = locale_variants(p, &locales).into_iter().map(|v| (xxh64(v.as_bytes(), 0), v));
-        if let Some((h, v)) = held.into_iter().find(|(h, _)| toc.contains(*h)) {
-            path_hash = h;
-            path = Some(v);
-        }
-    }
-    let stock = toc.get(path_hash).copied();
-    Ok(Resolved { wad_rel: rel, path_hash, path, stock, mapped_from })
+    let norm = inp.path.map(norm_path);
+    let mut locales = vec![client.as_str(), REFERENCE_LOCALE];
+    locales.extend(mapped_from.as_deref());
+    let (path_hash, path, stock) = lookup_in_toc(&toc, inp.path_hash, norm.as_deref(), &locales);
+    // Base and locale WADs of the same stem load in the same games: if the path is absent here
+    // (e.g. voice files a mod packed into `<champ>.wad.client`), remember the twin WAD's stock slot.
+    let twin = if stock.is_none() {
+        let twin_file = match name.locale {
+            None => format!("{}.{client}.wad.client", name.stem),
+            Some(_) => format!("{}.wad.client", name.stem),
+        };
+        env.index
+            .rel(&twin_file)
+            .filter(|t| !env.is_excluded(t) && load_condition(env.index, t) == load_condition(env.index, &rel))
+            .and_then(|twin_rel| {
+                let twin_toc = env.index.toc(twin_rel).ok()?;
+                let (th, tp, ts) = lookup_in_toc(&twin_toc, inp.path_hash, norm.as_deref(), &locales);
+                Some(TwinSlot { wad_rel: twin_rel.to_string(), path_hash: th, path: tp, stock: ts? })
+            })
+    } else {
+        None
+    };
+    Ok(Resolved { wad_rel: rel, path_hash, path, stock, mapped_from, twin })
 }
 
 /// The number of a numbered map's WAD (`map11`, `map11levels` -> `11`).
@@ -99,6 +141,7 @@ pub(super) fn now_in(inp: &OverrideInput, env: &PlanEnv) -> Vec<Resolved> {
                 path: path.clone(),
                 stock: Some(stock),
                 mapped_from: mapped_from.clone(),
+                twin: None,
             })
         })
         .collect()

@@ -681,3 +681,60 @@ fn a_companion_without_room_for_a_stub_is_loaded_around_its_stock_bin() {
         assert!(links[1].starts_with(b"assets/magnolia/"), "names the new place of the file");
     }
 }
+
+/// A skin mod relocating a VO bank whose ID an untouched stock SFX bank references pulls in that
+/// stock bank, relocates it (since its STID outgrows its stock slot), rewrites the BIN naming it,
+/// and remaps both HIRC Play actions and STID in the prepared container payload.
+#[test]
+fn skin_pulls_referencing_stock_bank() {
+    use crate::formats::propbin::{
+        bnk_referenced_bank_ids, bnk_stid_entries,
+        tests::{bank as wwise_bank, with_stid},
+        wwise_hash,
+    };
+    const SFX_EV: &str = "assets/sounds/wwise2016/sfx/characters/testchamp/skins/base/testchamp_base_sfx_events.bnk";
+    const VO_EV: &str = "assets/sounds/wwise2016/vo/en_us/characters/testchamp/skins/base/testchamp_base_vo_events.bnk";
+    const SKIN2: &str = "data/characters/testchamp/skins/skin2.bin";
+    let vo_id = wwise_hash("testchamp_base_vo_events");
+    let sfx_id = wwise_hash("testchamp_base_sfx_events");
+    let stock_sfx =
+        with_stid(wwise_bank(145, sfx_id, &[(sfx_id, 0, 0), (vo_id, 0, 0)]), &[(vo_id, "testchamp_base_vo_events")]);
+    let root = fake_install_with(
+        "skin_stock_bank",
+        vec![(SFX_EV, stock_sfx), (SKIN2, rooted(prop(&[], &[SFX_EV, VO_EV]), "Testchamp", 2))],
+    );
+    let index = GameIndex::build(&root).unwrap();
+    let catalog = test_catalog();
+    register_catalog(&catalog);
+    let env = StackEnv::new(&index, &catalog, "fr_FR");
+
+    let mut big_vo = wwise_bank(145, vo_id, &[(vo_id, 0, 0)]);
+    big_vo.extend(noise(b"PAD!", 20_000, 17));
+    let mut m = mod_of(vec![
+        own(SKIN2, rooted(prop(&[], &[SFX_EV, VO_EV]), "Testchamp", 2)),
+        entry("Testchamp.fr_FR.wad.client", VO_EV, big_vo),
+    ]);
+    let loaded = skin_of(&m, &index);
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let view = view_of(&part, &env).unwrap();
+    let planned = part.plan(&view).expect("referencing stock bank is pulled in cleanly");
+    let plan = part.place(&view).unwrap();
+    let vo_fill = plan.fills.iter().find(|f| f.label.contains("vo_events")).expect("relocated VO bank");
+    let sfx_fill = plan.fills.iter().find(|f| f.label.contains("sfx_events")).expect("pulled-in stock SFX bank");
+    let prepared = (planned.prepare)().expect("container & stock writes align");
+    let tocs = crate::apply::state::view_tocs(&index, &view).unwrap();
+    let sfx_slot_off = tocs
+        .iter()
+        .find_map(|toc| toc.get(sfx_fill.slot_hash).map(|e| (e.off, e.usz)))
+        .expect("slot in test container");
+    let sfx_write =
+        prepared.containers.iter().flatten().find(|w| w.off == sfx_slot_off.0).expect("prepared SFX container write");
+    let dec = zstd::bulk::decompress(&sfx_write.bytes, sfx_slot_off.1 as usize + 64).unwrap();
+    let expected_vo = crate::formats::propbin::BankTarget::from_path(&vo_fill.ref_path);
+    let expected_sfx = crate::formats::propbin::BankTarget::from_path(&sfx_fill.ref_path);
+    assert_eq!(crate::planning::overrides::bank_id(&dec), Some(expected_sfx.id));
+    assert_eq!(bnk_referenced_bank_ids(&dec), vec![expected_sfx.id, expected_vo.id]);
+    assert_eq!(bnk_stid_entries(&dec), vec![(expected_vo.id, expected_vo.stem)]);
+    let _ = &mut m;
+    std::fs::remove_dir_all(&root).ok();
+}

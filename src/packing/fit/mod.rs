@@ -56,7 +56,7 @@ mod measure;
 pub(crate) mod memo;
 mod rules;
 
-pub use growth::{bin_growth_upper_bound, BinGrowth};
+pub use growth::{bank_ref_growth, bin_growth_upper_bound, BinGrowth};
 pub use kind::{bank_chunk_end, is_counted_anm, size_field_rule, PayloadKind};
 pub(crate) use measure::release_buffers;
 pub use measure::{zstd_len, Form, PayloadSize};

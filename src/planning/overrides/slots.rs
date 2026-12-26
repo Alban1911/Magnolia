@@ -6,7 +6,7 @@ use super::given::Given;
 use super::{unique, wad_file_name, OverridePlan, Placement};
 use crate::catalog::{ContainerSlot, ContainerWad};
 use crate::files::norm_path;
-use crate::formats::propbin::{build_stub_bin, DUMMY_OVERHEAD};
+use crate::formats::propbin::{build_stub_bin, BankTarget, DUMMY_OVERHEAD};
 use crate::formats::wad::{self, TocEntry};
 use crate::game::index::bin_reference_hashes;
 use crate::game::livecheck::is_boot_wad;
@@ -80,7 +80,7 @@ pub struct SlotAssignment {
     /// Placement of every [`Placement::AtStockSlot`] file.
     pub bins: HashMap<usize, BinPlacement>,
     /// Bank-ID changes of the relocated banks ([`bank_id_map`]): applied to every bank written.
-    pub bank_ids: HashMap<u32, u32>,
+    pub bank_ids: HashMap<u32, BankTarget>,
     /// Custom shader host assignments `(orig objectPath lower, host objectPath)` rewritten in BINs.
     pub shaders_used: Vec<(String, String)>,
 }
@@ -231,8 +231,8 @@ struct Group {
     files: Vec<usize>,
     raw_allowed: bool,
     size: PayloadSize,
-    /// What a rewrite may add to a BIN (counted in `size`).
-    growth: Option<BinGrowth>,
+    /// What a rewrite (BIN paths/shaders or bank ID/STID remap) may add, plus extra shrink.
+    growth: Option<(BinGrowth, u64)>,
 }
 
 /// A BIN that needs a container slot and a stub in its stock slot: every file with the same bytes.
@@ -283,6 +283,7 @@ impl Assigner<'_> {
     fn groups(&self) -> Vec<Group> {
         let files = &self.plan.files;
         let keys = self.plan.relocated_keys();
+        let moved_bank_ids = self.plan.moved_bank_ids();
         // BINs naming a path that has several relocated copies with different content: rewritten with
         // the copy they load, so equal ones may end up different (never merged).
         let several = ambiguous(files.iter().flat_map(|f| f.moved_keys().iter().map(|k| (k.0, f.content))));
@@ -303,10 +304,15 @@ impl Assigner<'_> {
                     continue;
                 }
             }
-            let growth = is_bin.then(|| self.plan.rewrite_growth(i, &keys, self.shaders));
+            let growth = if is_bin {
+                Some((self.plan.rewrite_growth(i, &keys, self.shaders), 0))
+            } else {
+                let (g, shrink) = self.plan.bank_growth(i, &moved_bank_ids);
+                (g.occurrences > 0).then_some((g, shrink))
+            };
             let mut size = f.size();
-            if let Some(g) = growth {
-                size = size.grown(g);
+            if let Some((g, shrink)) = growth {
+                size = size.grown_with_shrink(g, shrink);
             }
             group_of.insert(same, groups.len());
             groups.push(Group { files: vec![i], raw_allowed, size, growth });
@@ -356,7 +362,7 @@ impl Assigner<'_> {
                 .par_iter()
                 .map(|&(g, level)| {
                     let s = PayloadSize::measure_at(&self.plan.files[groups[g].files[0]].data, level);
-                    (g, groups[g].growth.map_or(s, |growth| s.grown(growth)))
+                    (g, groups[g].growth.map_or(s, |(growth, shrink)| s.grown_with_shrink(growth, shrink)))
                 })
                 .collect();
             for (g, s) in sizes {

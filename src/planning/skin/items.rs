@@ -6,7 +6,10 @@ use super::*;
 use crate::files::norm_path;
 use crate::formats::textures::lossless_shrink_for_slot;
 use crate::game::index::{Readers, StockBinRef};
-use crate::packing::fit::{NoFit, PayloadKind};
+use crate::packing::fit::{bank_ref_growth, NoFit, PayloadKind};
+use crate::packing::pathsynth::{MAX_BANK_STEM, MIN_BANK_STEM};
+use crate::planning::asset::FileOrigin;
+use crate::planning::overrides::{bank_id, in_place_fit_grown, referencing_banks};
 
 /// See the module docs. Holds everything planning in some slots starts from.
 pub struct SkinItems {
@@ -76,23 +79,210 @@ fn compare(f: &SkinFile, data: &[u8], stock: &Readers) -> Compared {
     Compared::Differs { size, in_place, refusal }
 }
 
-/// What the stock files of the played modes that name each claimed non-BIN file with a stock copy
-/// that does not stay in place mean for its relocation, by path hash
-/// (`overrides::relocation_referrers_many`: the same search and rule as the generic engine). Files
-/// without a stock slot have no stock copy any stock file could load: only the mod's BINs name them.
-fn cross_refs(input: &PlanInput, facts: &[Compared]) -> Result<HashMap<u64, RelocationReferrers>> {
+/// What the stock files of the played modes that name each relocated non-BIN file with a stock copy
+/// mean for its relocation, by path hash (`overrides::relocation_referrers_many`: the same search
+/// and rule as the generic engine). Files without a stock slot have no stock copy any stock file
+/// could load: only the mod's BINs name them.
+fn cross_refs(
+    input: &PlanInput,
+    facts: &[Compared],
+    extra_stock: &[(u64, String)],
+) -> Result<HashMap<u64, RelocationReferrers>> {
     let mut files: Vec<(u64, String, Vec<u64>)> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     for (f, facts) in input.an.files.iter().zip(facts) {
         let (Some(s), Compared::Differs { in_place: None, .. }) = (&f.own_slot, facts) else { continue };
         let mut keys = vec![f.path_hash];
         keys.extend(f.localized_refs.iter().map(|r| r.0).filter(|h| *h != f.path_hash));
+        seen.insert(f.path_hash);
         files.push((f.path_hash, s.wad_rel.clone(), keys));
+    }
+    for (hash, wad_rel) in extra_stock {
+        if seen.insert(*hash) {
+            files.push((*hash, wad_rel.clone(), vec![*hash]));
+        }
     }
     let env = PlanEnv::new(input.index, &input.live.locale, input.live.not_stock.clone());
     let query: Vec<(&str, &[u64])> = files.iter().map(|(_, w, k)| (w.as_str(), k.as_slice())).collect();
     let found =
         relocation_referrers_many(&env, &query).context("cannot search the files that name the relocated files")?;
     Ok(files.into_iter().map(|f| f.0).zip(found).collect())
+}
+
+/// Pull in stock Wwise banks whose Play actions reference a relocated bank by ID (`RefRole::Rewrite`),
+/// and promote in-place banks that outgrow their slot once remapped, transitively. Returns
+/// `(path_hash, wad_rel)` for every promoted or pulled-in relocated bank so `cross_refs` includes it.
+fn pull_referencing_banks(
+    input: &PlanInput,
+    items: &mut Vec<Item>,
+    in_place: &mut Vec<StockWrite>,
+) -> Result<Vec<(u64, String)>> {
+    let (an, loaded) = (input.an, input.loaded);
+    let env = PlanEnv::new(input.index, &input.live.locale, input.live.not_stock.clone());
+    let mut extra_stock: Vec<(u64, String)> = Vec::new();
+    let mut stock_owners: HashMap<u64, String> = HashMap::new();
+    loop {
+        let mut moved: Vec<(String, Vec<u64>, u32)> = Vec::new();
+        for it in items.iter() {
+            let Some(old) = bank_id(it.payload.bytes(loaded)) else { continue };
+            let owner = match (&it.payload, &it.stock_key) {
+                (_, Some((w, _))) => w.clone(),
+                (Payload::Mod(e), None) => match an.files.iter().find(|f| f.entry == *e) {
+                    Some(f) => match (&f.own_slot, f.origin) {
+                        (Some(s), _) => s.wad_rel.clone(),
+                        (None, FileOrigin::LocaleWad) => {
+                            an.locale_wad_rel.clone().unwrap_or_else(|| an.champ_wad_rel.clone())
+                        }
+                        _ => an.champ_wad_rel.clone(),
+                    },
+                    None => an.champ_wad_rel.clone(),
+                },
+                _ => stock_owners.get(&it.path_hash).cloned().unwrap_or_else(|| an.champ_wad_rel.clone()),
+            };
+            let keys: Vec<u64> = it.keys.iter().map(|k| k.0).collect();
+            moved.push((owner, keys, old));
+        }
+        if moved.is_empty() {
+            break;
+        }
+        let moved_ids: HashSet<u32> = moved.iter().map(|m| m.2).collect();
+        let mut changed = false;
+
+        // Re-check in-place banks referencing any moved bank ID.
+        let mut idx = 0usize;
+        while idx < in_place.len() {
+            let bytes = in_place[idx].payload.bytes(loaded);
+            if PayloadKind::detect(bytes) == PayloadKind::Bank {
+                let (g, shrink) = bank_ref_growth(bytes, &moved_ids, MIN_BANK_STEM, MAX_BANK_STEM);
+                if g.occurrences > 0 {
+                    let keep_name = in_place[idx].slot_path.to_ascii_lowercase().ends_with(".bnk");
+                    match keep_name.then(|| in_place_fit_grown(bytes, &in_place[idx].entry, g, shrink)) {
+                        Some(Ok(level)) => in_place[idx].min_level = level,
+                        _ => {
+                            let w = in_place.remove(idx);
+                            let data = w.payload.bytes(loaded);
+                            let name = w.slot_path.to_ascii_lowercase().ends_with(".bnk").then(|| w.slot_path.clone());
+                            let suffix = name
+                                .as_deref()
+                                .map(ref_suffix)
+                                .filter(|x| !x.is_empty())
+                                .unwrap_or_else(|| content_suffix(data));
+                            let size = PayloadSize::measure(data).grown_with_shrink(g, shrink);
+                            let raw_allowed = raw_slot_ok(data, name.as_deref());
+                            let h = w.entry.path_hash;
+                            extra_stock.push((h, w.wad_rel.clone()));
+                            stock_owners.insert(h, w.wad_rel.clone());
+                            items.push(Item {
+                                key: xxhash_rust::xxh64::xxh64(norm_path(&w.wad_rel).as_bytes(), h),
+                                path_hash: h,
+                                keys: vec![(h, name)],
+                                suffix,
+                                payload: w.payload,
+                                size,
+                                prefer_raw: false,
+                                raw_allowed,
+                                label: w.label,
+                                refs_rewritten: 0,
+                                bank_growth: Some((g, shrink)),
+                                stock_key: Some((w.wad_rel, h)),
+                            });
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            idx += 1;
+        }
+
+        let mut overridden: HashSet<(String, u64)> = an
+            .files
+            .iter()
+            .filter_map(|f| f.own_slot.as_ref().map(|s| (norm_path(&s.wad_rel), s.entry.path_hash)))
+            .collect();
+        for w in in_place.iter() {
+            overridden.insert((norm_path(&w.wad_rel), w.entry.path_hash));
+        }
+        for it in items.iter() {
+            if let Some((w, h)) = &it.stock_key {
+                overridden.insert((norm_path(w), *h));
+            }
+        }
+        let query: Vec<(&str, &[u64], u32)> = moved.iter().map(|(o, k, id)| (o.as_str(), k.as_slice(), *id)).collect();
+        let refs = referencing_banks(&env, &query, &overridden, &|_, _, _| false)?;
+        if let Some((_, why)) = refs.blocked.first() {
+            bail!(SizeRefusal(format!(
+                "UNHANDLED: the {} skin cannot be placed: {why} ({} such reference(s))",
+                an.champion,
+                refs.blocked.len()
+            )));
+        }
+        for (bank, _) in refs.rewrite {
+            let bytes = input.index.read_entry(&bank.wad_rel, &bank.toc_entry)?;
+            let name = an.names.get(&bank.bin_path_hash).cloned();
+            let (g, shrink) = bank_ref_growth(&bytes, &moved_ids, MIN_BANK_STEM, MAX_BANK_STEM);
+            let label = format!("{} (stock)", input.label(bank.bin_path_hash));
+            let fit_in_place = name
+                .as_deref()
+                .filter(|p| p.to_ascii_lowercase().ends_with(".bnk"))
+                .and_then(|_| in_place_fit_grown(&bytes, &bank.toc_entry, g, shrink).ok());
+            if let Some(level) = fit_in_place {
+                in_place.push(StockWrite {
+                    wad_rel: bank.wad_rel,
+                    entry: bank.toc_entry,
+                    payload: Payload::Bytes(Arc::new(bytes)),
+                    slot_path: name.unwrap(),
+                    kind: WriteKind::RewrittenStock,
+                    link: format!("in-place:{label}"),
+                    label,
+                    min_level: level,
+                });
+            } else {
+                let suffix =
+                    name.as_deref().map(ref_suffix).filter(|x| !x.is_empty()).unwrap_or_else(|| content_suffix(&bytes));
+                let size = PayloadSize::measure(&bytes).grown_with_shrink(g, shrink);
+                let raw_allowed = raw_slot_ok(&bytes, name.as_deref());
+                let h = bank.bin_path_hash;
+                extra_stock.push((h, bank.wad_rel.clone()));
+                stock_owners.insert(h, bank.wad_rel.clone());
+                items.push(Item {
+                    key: xxhash_rust::xxh64::xxh64(norm_path(&bank.wad_rel).as_bytes(), h),
+                    path_hash: h,
+                    keys: vec![(h, name)],
+                    suffix,
+                    payload: Payload::Bytes(Arc::new(bytes)),
+                    size,
+                    prefer_raw: false,
+                    raw_allowed,
+                    label,
+                    refs_rewritten: 0,
+                    bank_growth: (g.occurrences > 0).then_some((g, shrink)),
+                    stock_key: Some((bank.wad_rel, h)),
+                });
+            }
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Refresh bank-ref growth on every relocated bank against the final set of moved bank IDs.
+    let final_ids: HashSet<u32> = items.iter().filter_map(|it| bank_id(it.payload.bytes(loaded))).collect();
+    if !final_ids.is_empty() {
+        for it in items.iter_mut() {
+            let data = it.payload.bytes(loaded);
+            if PayloadKind::detect(data) != PayloadKind::Bank {
+                continue;
+            }
+            let (g, shrink) = bank_ref_growth(data, &final_ids, MIN_BANK_STEM, MAX_BANK_STEM);
+            if g.occurrences > 0 {
+                it.bank_growth = Some((g, shrink));
+                it.size = PayloadSize::measure(data).grown_with_shrink(g, shrink);
+            }
+        }
+    }
+    Ok(extra_stock)
 }
 
 /// Relocated files with the same content share one slot: every BIN names a container slot by a
@@ -178,6 +368,8 @@ fn sort_files(input: &PlanInput, facts: &[Compared]) -> Sorted {
             raw_allowed: raw_slot_ok(data, f.path.as_deref()),
             label,
             refs_rewritten: 0,
+            bank_growth: None,
+            stock_key: None,
         });
     }
     out
@@ -306,7 +498,8 @@ impl SkinItems {
         let stock = input.index.readers();
         let facts: Vec<Compared> =
             an.files.par_iter().map(|f| compare(f, &loaded.entries[f.entry].data, &stock)).collect();
-        let Sorted { relocated: items, in_place, unchanged } = sort_files(input, &facts);
+        let Sorted { relocated: mut items, mut in_place, unchanged } = sort_files(input, &facts);
+        let extra_stock = pull_referencing_banks(input, &mut items, &mut in_place)?;
         let mut bins = mod_bins(input);
 
         let targets: HashSet<u64> = items.iter().flat_map(|it| it.keys.iter().map(|k| k.0)).collect();
@@ -323,7 +516,7 @@ impl SkinItems {
             // move (`overrides::relocation_referrers_many`, as for the generic engine). A BIN that loads
             // it in some games only is not rewritten and keeps the original (a warning, like non-BIN
             // files that name it); one that must follow but cannot refuses the mod.
-            cross = cross_refs(input, &facts)?;
+            cross = cross_refs(input, &facts, &extra_stock)?;
             let others: Vec<StockBinRef> =
                 items.iter().filter_map(|it| cross.get(&it.path_hash)).flat_map(|r| r.rewrite.clone()).collect();
             for (job, hits) in stock_referrers(input, &targets, others, &slots_of(&bins))? {

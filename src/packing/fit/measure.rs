@@ -147,8 +147,14 @@ impl PayloadSize {
     /// Grow both forms by a BIN rewrite bound (see [`bin_growth_upper_bound`]). The real
     /// rewritten BIN may be smaller than the bound, which [`fit`] accounts for via
     /// [`PayloadSize::may_shrink`].
-    pub fn grown(mut self, g: BinGrowth) -> PayloadSize {
-        self.may_shrink += g.raw;
+    pub fn grown(self, g: BinGrowth) -> PayloadSize {
+        self.grown_with_shrink(g, 0)
+    }
+
+    /// [`PayloadSize::grown`], plus `extra_shrink` bytes by which the rewritten payload may be
+    /// shorter than the original bytes (for Wwise `STID` strings replaced with a shorter stem).
+    pub fn grown_with_shrink(mut self, g: BinGrowth, extra_shrink: u64) -> PayloadSize {
+        self.may_shrink += g.raw + extra_shrink;
         for f in std::iter::once(&mut self.exact).chain(self.padded.as_mut()) {
             f.raw_len += g.raw;
             f.zstd_len += g.zstd;

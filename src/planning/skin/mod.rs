@@ -87,6 +87,8 @@ pub struct SlotFill {
     pub refs_rewritten: usize,
     /// Lowest zstd level it is known to fit the slot at (saves slot preparation doomed tries).
     pub min_level: i32,
+    /// When this fill came from a stock entry (`(wad_rel, path_hash)`), e.g. a pulled-in stock bank.
+    pub stock_key: Option<(String, u64)>,
 }
 
 /// What a stock write is.

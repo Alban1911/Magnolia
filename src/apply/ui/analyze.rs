@@ -11,8 +11,9 @@ use crate::formats::gamedata::{list_lines, GameDataModule};
 use crate::formats::mod_reader::LoadedMod;
 use crate::formats::propbin::is_prop_like;
 use crate::game::index::GameIndex;
-use crate::packing::fit::{fit, fit_slot, PayloadKind, PayloadSize, SlotDims};
-use crate::planning::overrides::{bank_id, bank_id_blockers, PlanEnv};
+use crate::packing::fit::{bank_ref_growth, fit, fit_slot, PayloadKind, PayloadSize, SlotDims};
+use crate::packing::pathsynth::{MAX_BANK_STEM, MIN_BANK_STEM};
+use crate::planning::overrides::{bank_id, in_place_fit_grown, referencing_banks, PlanEnv};
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 use std::cell::LazyCell;
@@ -61,11 +62,10 @@ pub(super) fn analyze(loaded: &LoadedMod, modules: &[GameDataModule], env: &UiEn
     }
 
     let excluded: Vec<&str> = not_stock.iter().map(String::as_str).collect();
-    let Sorted { mut bins, new_bins, in_place, relocs, fonts } = sort_files(&claim, bins, index, &excluded)?;
+    let Sorted { mut bins, new_bins, mut in_place, mut relocs, fonts } = sort_files(&claim, bins, index, &excluded)?;
     let refs_env = LazyCell::new(|| PlanEnv::new(index, env.locale, not_stock.clone()));
-    let banks: Vec<(&FileUnit, u32)> = relocs.iter().filter_map(|u| Some((u, bank_id(&u.data)?))).collect();
-    if !banks.is_empty() {
-        check_bank_ids(&banks, &claim, &target_wads, &refs_env)?;
+    if relocs.iter().any(|u| bank_id(&u.data).is_some()) {
+        pull_referencing_banks(&mut relocs, &mut in_place, &claim, &target_wads, &refs_env)?;
     }
 
     let moved: Vec<&FileUnit> =
@@ -180,35 +180,110 @@ fn sort_files(claim: &Claim, targets: Vec<BinUnit>, index: &GameIndex, not_stock
     Ok(out)
 }
 
-/// A relocated Wwise bank (`banks`: each with its ID) takes the ID of its new name, and the mod's banks
-/// are changed to load it by that. Refused when a stock bank loads it by its old ID: it cannot follow
-/// (`overrides::bank_id_blockers`, in every WAD of the played game modes).
-fn check_bank_ids(banks: &[(&FileUnit, u32)], claim: &Claim, target_wads: &[String], env: &PlanEnv) -> Result<()> {
-    let mut query: Vec<(&str, &[u64], u32)> = Vec::new();
-    let mut asked_for: Vec<&FileUnit> = Vec::new();
-    for (u, id) in banks {
-        let owners: Vec<&str> = if u.stock_owners.is_empty() {
-            target_wads.iter().map(String::as_str).collect()
-        } else {
-            u.stock_owners.iter().map(|o| o.0.as_str()).collect()
-        };
-        for owner in owners {
-            query.push((owner, std::slice::from_ref(&u.hash), *id));
-            asked_for.push(u);
+/// A relocated Wwise bank takes the ID of its new name, so every bank loading it by its old ID
+/// must follow: pulls in stock banks (`RefRole::Rewrite`) and promotes in-place banks that outgrow
+/// their stock slots once remapped, transitively. Refuses when a referencing stock bank cannot
+/// safely be rewritten (`RefRole::Keep`).
+fn pull_referencing_banks(
+    relocs: &mut Vec<FileUnit>,
+    in_place: &mut Vec<FileUnit>,
+    claim: &Claim,
+    target_wads: &[String],
+    env: &PlanEnv,
+) -> Result<()> {
+    let not_stock: Vec<&str> = env.excluded_wads.iter().map(String::as_str).collect();
+    loop {
+        let moved: Vec<(String, u64, u32, String)> = relocs
+            .iter()
+            .filter_map(|u| {
+                let id = bank_id(&u.data)?;
+                let owners: Vec<String> = if u.stock_owners.is_empty() {
+                    target_wads.to_vec()
+                } else {
+                    u.stock_owners.iter().map(|o| o.0.clone()).collect()
+                };
+                Some(owners.into_iter().map(move |o| (o, u.hash, id, u.label.clone())))
+            })
+            .flatten()
+            .collect();
+        if moved.is_empty() {
+            break;
+        }
+        let moved_ids: HashSet<u32> = moved.iter().map(|m| m.2).collect();
+        let mut changed = false;
+
+        // Re-check in-place banks referencing any moved bank ID.
+        let mut idx = 0usize;
+        while idx < in_place.len() {
+            if in_place[idx].kind == PayloadKind::Bank {
+                let (g, shrink) = bank_ref_growth(&in_place[idx].data, &moved_ids, MIN_BANK_STEM, MAX_BANK_STEM);
+                if g.occurrences > 0 {
+                    let fits = in_place[idx]
+                        .stock_owners
+                        .iter()
+                        .all(|(_, e)| in_place_fit_grown(&in_place[idx].data, e, g, shrink).is_ok());
+                    if !fits {
+                        let u = in_place.remove(idx);
+                        relocs.push(u);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            idx += 1;
+        }
+
+        let mut overridden: HashSet<(String, u64)> = claim
+            .hashes
+            .iter()
+            .flat_map(|&h| env.index.owners_of_excluding(h, &not_stock).into_iter().map(move |rel| (norm_path(rel), h)))
+            .collect();
+        for u in relocs.iter().chain(in_place.iter()) {
+            for (rel, _) in &u.stock_owners {
+                overridden.insert((norm_path(rel), u.hash));
+            }
+        }
+        let query: Vec<(&str, &[u64], u32)> =
+            moved.iter().map(|(o, h, id, _)| (o.as_str(), std::slice::from_ref(h), *id)).collect();
+        let refs = referencing_banks(env, &query, &overridden, &|_, _, _| false)?;
+        if !refs.blocked.is_empty() {
+            let blocked: Vec<String> =
+                refs.blocked.into_iter().map(|(q, why)| format!("{}: {why}", moved[q].3)).collect();
+            bail!("mod file(s) cannot be placed:\n{}", list_lines(&blocked, 20));
+        }
+        let mut seen: HashSet<u64> = relocs.iter().chain(in_place.iter()).map(|u| u.hash).collect();
+        for (bank, _) in refs.rewrite {
+            if !seen.insert(bank.bin_path_hash) {
+                continue;
+            }
+            let data = env.index.read_entry(&bank.wad_rel, &bank.toc_entry)?;
+            let owners = stock_owners(env.index, bank.bin_path_hash, &not_stock);
+            relocs.push(FileUnit {
+                label: format!("stock bank {:016x}", bank.bin_path_hash),
+                hash: bank.bin_path_hash,
+                size: PayloadSize::measure(&data),
+                data,
+                kind: PayloadKind::Bank,
+                stock_owners: owners,
+            });
+            changed = true;
+        }
+        if !changed {
+            break;
         }
     }
-    let not_stock: Vec<&str> = env.excluded_wads.iter().map(String::as_str).collect();
-    let overridden: HashSet<(String, u64)> = claim
-        .hashes
-        .iter()
-        .flat_map(|&h| env.index.owners_of_excluding(h, &not_stock).into_iter().map(move |rel| (norm_path(rel), h)))
-        .collect();
-    let blocked: Vec<String> = bank_id_blockers(env, &query, &overridden)?
-        .into_iter()
-        .map(|(q, why)| format!("{}: {why}", asked_for[q].label))
-        .collect();
-    if !blocked.is_empty() {
-        bail!("mod file(s) cannot be placed:\n{}", list_lines(&blocked, 20));
+
+    let final_ids: HashSet<u32> = relocs.iter().filter_map(|u| bank_id(&u.data)).collect();
+    if !final_ids.is_empty() {
+        for u in relocs.iter_mut() {
+            if u.kind != PayloadKind::Bank {
+                continue;
+            }
+            let (g, shrink) = bank_ref_growth(&u.data, &final_ids, MIN_BANK_STEM, MAX_BANK_STEM);
+            if g.occurrences > 0 {
+                u.size = PayloadSize::measure(&u.data).grown_with_shrink(g, shrink);
+            }
+        }
     }
     Ok(())
 }

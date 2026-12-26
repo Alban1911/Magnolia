@@ -132,6 +132,54 @@ fn files_of_merged_wads_and_several_languages() {
 }
 
 #[test]
+fn base_and_locale_twin_wad_fallback() {
+    let root = tmp_root("plan_twin");
+    zed_install(&root);
+    let gi = GameIndex::build(&root).unwrap();
+    let env = PlanEnv::new(&gi, "fr_FR", Vec::new());
+    let p_en = "assets/sounds/wwise2016/vo/en_us/characters/zed/skins/base/zed_base_vo_audio.wpk";
+    let wpk = noise(b"r3d2\x01\x00\x00\x00", 4000, 9);
+
+    // VO file packed in base `zed.wad.client`: falls back to `Zed.fr_FR.wad.client` and fits in place.
+    let p = plan(&[input("zed.wad.client", p_en, &wpk)], &env).unwrap();
+    assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
+    assert_eq!(p.files.len(), 1);
+    assert_eq!(p.files[0].wad_rel, "DATA/FINAL/Champions/Zed.fr_FR.wad.client");
+    assert!(matches!(p.files[0].placement, Placement::InPlace { .. }), "{:?}", p.files[0].placement);
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+
+    // Same bytes as stock `Zed.fr_FR.wad.client`: recognized as unchanged (nothing written).
+    let stock_wpk = noise(b"r3d2\x01\x00\x00\x00", 5000, 3);
+    let p_same = plan(&[input("zed.wad.client", p_en, &stock_wpk)], &env).unwrap();
+    assert!(p_same.unplaceable.is_empty() && p_same.files.is_empty(), "{:?}", p_same.files.len());
+
+    // When the mod also ships an explicit locale-WAD copy, that copy owns the locale WAD slot and
+    // the base-WAD entry does not collide with it.
+    let other = noise(b"r3d2\x01\x00\x00\x00", 4000, 12);
+    let p_both =
+        plan(&[input("zed.wad.client", p_en, &other), input("zed.fr_FR.wad.client", p_en, &wpk)], &env).unwrap();
+    assert!(p_both.unplaceable.is_empty(), "{:?}", p_both.unplaceable);
+    assert!(
+        p_both.files.iter().any(|f| f.wad_rel.ends_with("Zed.fr_FR.wad.client") && f.data.as_ref() == &wpk[..]),
+        "explicit locale copy should win the stock slot"
+    );
+
+    // Excluded twin WAD (e.g. holding a mounted container): fallback skips it rather than erroring.
+    let env_ex = PlanEnv::new(&gi, "fr_FR", vec!["DATA/FINAL/Champions/Zed.fr_FR.wad.client".into()]);
+    let p_ex = plan(&[input("zed.wad.client", p_en, &wpk)], &env_ex).unwrap();
+    assert!(p_ex.unplaceable.is_empty(), "{:?}", p_ex.unplaceable);
+    assert!(p_ex.files.is_empty() && p_ex.inert.len() == 1, "{:?}", p_ex.inert);
+
+    // Reverse direction: a non-VO file packed in `zed.fr_FR.wad.client` falls back to `Zed.wad.client`.
+    let skn = noise(&[0x33, 0x22, 0x11, 0x00], 2500, 5);
+    let p_rev = plan(&[input("zed.fr_FR.wad.client", SKN, &skn)], &env).unwrap();
+    assert!(p_rev.unplaceable.is_empty(), "{:?}", p_rev.unplaceable);
+    assert_eq!(p_rev.files[0].wad_rel, "DATA/FINAL/Champions/Zed.wad.client");
+    assert!(matches!(p_rev.files[0].placement, Placement::InPlace { .. }));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn locale_variant_helper() {
     let v = locale_variants("assets/sounds/vo/en_us/x/y.wpk", &["fr_fr", "en_us"]);
     assert_eq!(v, vec!["assets/sounds/vo/fr_fr/x/y.wpk".to_string()]);

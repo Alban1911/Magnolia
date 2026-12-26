@@ -75,7 +75,13 @@ fn unparseable(label: &str, e: &anyhow::Error) -> String {
 impl Planner<'_, '_> {
     /// Fills in the referrers of every relocated file, adding the stock BINs among them to the plan.
     pub(super) fn find_referrers(&mut self) -> Result<Named> {
-        let mut pending = self.plan.relocated();
+        let pending = self.plan.relocated();
+        self.find_referrers_for(pending)
+    }
+
+    /// Fills in the referrers of the relocated files `initial`, adding any stock BINs naming them
+    /// (and looping if a stock BIN itself relocates).
+    pub(super) fn find_referrers_for(&mut self, mut pending: Vec<usize>) -> Result<Named> {
         let files = self.plan.files.iter().enumerate();
         let by_key = files.clone().map(|(j, f)| (f.key(), j)).collect();
         let writers = files

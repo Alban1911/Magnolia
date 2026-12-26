@@ -9,6 +9,12 @@
   Skins, maps, UI, fonts, sounds, announcers &middot; many mods at once &middot; one click back to stock
 </p>
 
+<p align="center">
+  <a href="https://discord.gg/p28UYChFns">
+    <img src="https://img.shields.io/discord/1585666666409361481?style=flat&logo=discord&logoColor=f2a2b8&label=Discord&labelColor=22191e&color=e4839f" alt="Join Magnolia on Discord" />
+  </a>
+</p>
+
 ---
 
 Magnolia puts mods into the game's own signed archives, without changing the signatures and without a DLL. The game

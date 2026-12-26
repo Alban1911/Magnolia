@@ -4,7 +4,7 @@
 use crate::apply::state::view_tocs;
 use crate::files::norm_path;
 use crate::formats::mod_reader::LoadedMod;
-use crate::formats::propbin::is_prop_like;
+use crate::formats::propbin::{is_prop_like, BankTarget};
 use crate::game::index::GameIndex;
 use crate::game::livecheck::LiveEnv;
 use crate::game::selfcheck::FinalSet;
@@ -26,7 +26,7 @@ pub(super) fn skin_bank_ids(
     an: &SkinAnalysis,
     loaded: &LoadedMod,
     live: &LiveEnv,
-) -> Result<HashMap<u32, u32>> {
+) -> Result<HashMap<u32, BankTarget>> {
     let map = bank_id_map(plan.fills.iter().map(|f| (f.payload.bytes(loaded), f.ref_path.as_str())));
     if map.is_empty() {
         return Ok(map);
@@ -36,6 +36,10 @@ pub(super) fn skin_bank_ids(
     let mut moved: Vec<(&str, Vec<u64>, u32)> = Vec::new();
     for f in &plan.fills {
         let Some(old) = bank_id(f.payload.bytes(loaded)).filter(|id| map.contains_key(id)) else { continue };
+        if let Some((wad_rel, path_hash)) = &f.stock_key {
+            moved.push((wad_rel.as_str(), vec![*path_hash], old));
+            continue;
+        }
         let file = match f.payload {
             Payload::Mod(e) => an.files.iter().find(|x| x.entry == e),
             _ => None,
@@ -49,11 +53,19 @@ pub(super) fn skin_bank_ids(
             .map_or(Vec::new(), |x| std::iter::once(x.path_hash).chain(x.localized_refs.iter().map(|r| r.0)).collect());
         moved.push((owner, keys, old));
     }
-    let overridden: HashSet<(String, u64)> = an
+    let mut overridden: HashSet<(String, u64)> = an
         .files
         .iter()
         .filter_map(|f| f.own_slot.as_ref().map(|s| (norm_path(&s.wad_rel), s.entry.path_hash)))
         .collect();
+    for f in &plan.fills {
+        if let Some((w, h)) = &f.stock_key {
+            overridden.insert((norm_path(w), *h));
+        }
+    }
+    for w in &plan.stock_writes {
+        overridden.insert((norm_path(&w.wad_rel), w.entry.path_hash));
+    }
     let env = PlanEnv::new(live.index, &live.locale, live.not_stock.clone());
     let query: Vec<(&str, &[u64], u32)> = moved.iter().map(|(o, k, id)| (*o, k.as_slice(), *id)).collect();
     let refs = bank_id_blockers(&env, &query, &overridden)?;

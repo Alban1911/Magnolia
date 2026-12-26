@@ -5,8 +5,8 @@ use crate::formats::wad::{self, TocEntry};
 use crate::game::index::GameIndex;
 use crate::packing::fit::memo::frame_len;
 use crate::packing::fit::{
-    fit, fit_slot, slow_levels, NoFit, PayloadKind, PayloadSize, SlotDims, MEASURE_LEVEL, MIN_ALIGN_BUDGET,
-    SKIPPABLE_HEADER, TIGHT_LEVEL,
+    fit, fit_slot, may_fit_tighter, slow_levels, BinGrowth, NoFit, PayloadKind, PayloadSize, SlotDims, MEASURE_LEVEL,
+    MIN_ALIGN_BUDGET, SKIPPABLE_HEADER, TIGHT_LEVEL,
 };
 use crate::packing::slotprep::{pad_to_size, prop_pad_key};
 use crate::packing::xxh3_align::prefix_budget;
@@ -32,6 +32,25 @@ pub(super) fn in_place_fit(data: &[u8], entry: &TocEntry, tight: bool) -> Result
         }
         r => r.map(|(level, _)| level),
     }
+}
+
+/// Like [`in_place_fit`] (tight), but reserving `growth` and `extra_shrink` for a bank whose
+/// references to relocated banks will be remapped before writing (`bank_ref_growth`).
+pub fn in_place_fit_grown(data: &[u8], entry: &TocEntry, growth: BinGrowth, extra_shrink: u64) -> Result<i32, NoFit> {
+    let dims = SlotDims::from(entry);
+    if dims.typ != wad::TYPE_RAW && dims.typ != wad::TYPE_ZSTD {
+        return Err(NoFit::UnsupportedSlotType(dims.typ));
+    }
+    let mut size = PayloadSize::measure(data).grown_with_shrink(growth, extra_shrink);
+    let mut r = fit(&size, dims);
+    for &level in [9].iter().chain(slow_levels(data.len())) {
+        if !matches!(r, Err(NoFit::CompressedTooLarge { .. })) || !may_fit_tighter(&size, dims) {
+            break;
+        }
+        size = PayloadSize::measure_at(data, level).grown_with_shrink(growth, extra_shrink);
+        r = fit(&size, dims);
+    }
+    r.map(|_| size.level)
 }
 
 /// About what `fit::zstd_padding_overhead` adds to the frame of a BIN of a few hundred KB.

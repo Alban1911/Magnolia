@@ -218,12 +218,41 @@ impl Planner<'_, '_> {
     }
 
     /// Stock BINs that ended up referencing nothing relocated are not written.
-    fn drop_useless_bins(&mut self) {
+    pub(super) fn drop_useless_bins(&mut self) {
         loop {
             let files = &self.plan.files;
             let referrers: HashSet<usize> = files.iter().flat_map(|f| &f.referrers).map(|r| r.0).collect();
             let useless: Vec<usize> = (0..files.len())
-                .filter(|&j| files[j].input.is_none() && !files[j].edited && !referrers.contains(&j))
+                .filter(|&j| {
+                    files[j].is_bin() && files[j].input.is_none() && !files[j].edited && !referrers.contains(&j)
+                })
+                .collect();
+            if useless.is_empty() {
+                return;
+            }
+            self.plan.remove(&useless);
+        }
+    }
+
+    /// Drop stock banks that no longer reference any relocated bank's ID, and any stock BINs that
+    /// were only kept for them (repeating until stable).
+    pub(super) fn drop_useless_stock_banks_and_bins(&mut self) {
+        loop {
+            self.drop_useless_bins();
+            let moved_ids = self.plan.moved_bank_ids();
+            let useless: Vec<usize> = self
+                .plan
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.kind == crate::packing::fit::PayloadKind::Bank && f.input.is_none() && !f.edited)
+                .filter(|(_, f)| {
+                    let own = super::super::banks::bank_id(&f.data);
+                    !crate::formats::propbin::bnk_referenced_bank_ids(&f.data)
+                        .into_iter()
+                        .any(|id| Some(id) != own && moved_ids.contains(&id))
+                })
+                .map(|(i, _)| i)
                 .collect();
             if useless.is_empty() {
                 return;

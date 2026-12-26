@@ -1,7 +1,7 @@
 //! How much a BIN may grow when its paths are rewritten after packing.
 
-use crate::formats::propbin::texture_path_variants;
-use crate::formats::u16_at;
+use crate::formats::propbin::{bnk_referenced_bank_ids, bnk_stid_entries, texture_path_variants};
+use crate::formats::{u16_at, u32_at};
 use std::collections::HashSet;
 use xxhash_rust::xxh64::xxh64;
 
@@ -51,4 +51,43 @@ pub fn bin_growth_upper_bound(bin: &[u8], redirected: &HashSet<u64>, max_new_pat
         g.zstd += 32;
     }
     g
+}
+
+/// Upper bound for the growth (and possible `STID` shrinkage) of a Wwise bank `raw` when every
+/// reference to an external bank ID in `moved_ids` is remapped to a synthesized stem of
+/// `min_stem_len..=max_stem_len` bytes (`retarget_bnk_refs`). Returns `(growth, extra_shrink)`:
+/// - Play actions rewrite 4 bytes in place (`raw = 0`, conservative zstd cost per hit);
+/// - `STID` entries replace the stem string, so decoded length may grow by up to
+///   `max_stem_len - old_len` or shrink by up to `old_len - min_stem_len`.
+pub fn bank_ref_growth(
+    raw: &[u8],
+    moved_ids: &HashSet<u32>,
+    min_stem_len: usize,
+    max_stem_len: usize,
+) -> (BinGrowth, u64) {
+    let mut g = BinGrowth::default();
+    let mut shrink = 0u64;
+    if moved_ids.is_empty() || raw.len() < 16 || &raw[..4] != b"BKHD" {
+        return (g, 0);
+    }
+    let own = u32_at(raw, 12);
+    for id in bnk_referenced_bank_ids(raw) {
+        if id != own && moved_ids.contains(&id) {
+            g.occurrences += 1;
+            g.zstd += 16;
+        }
+    }
+    for (id, name) in bnk_stid_entries(raw) {
+        if id != own && moved_ids.contains(&id) {
+            let old_len = name.len() as u64;
+            g.occurrences += 1;
+            g.raw += (max_stem_len as u64).saturating_sub(old_len);
+            shrink += old_len.saturating_sub(min_stem_len as u64);
+            g.zstd += max_stem_len as u64 + 16;
+        }
+    }
+    if g.occurrences > 0 {
+        g.zstd += 32;
+    }
+    (g, shrink)
 }

@@ -31,7 +31,11 @@ impl SkinItems {
                 .map(|it| {
                     let mut it = it.clone();
                     if it.size.exact.raw_len >= min && may_gain(&it.size) {
-                        it.size = PayloadSize::measure_at(it.payload.bytes(loaded), fit::TIGHT_LEVEL);
+                        let s = PayloadSize::measure_at(it.payload.bytes(loaded), fit::TIGHT_LEVEL);
+                        it.size = match it.bank_growth {
+                            Some((g, shrink)) => s.grown_with_shrink(g, shrink),
+                            None => s,
+                        };
                     }
                     it
                 })
