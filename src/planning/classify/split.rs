@@ -178,17 +178,16 @@ impl ModSplit {
             .filter(|(i, e)| !mine.contains(i) && !self.not_applied.contains(i) && is_prop_like(&e.data))
             .flat_map(|(_, e)| bin_reference_hashes(&e.data).0)
             .collect();
-        if let Some(yaml) = &loaded.game_data_yaml {
-            for tok in yaml.split(|c: char| c.is_whitespace() || "\"',:[]{}".contains(c)) {
-                if tok.contains('/') {
-                    for v in texture_path_variants(tok) {
-                        out.insert(xxh64(v.as_bytes(), 0));
-                    }
-                }
-            }
+        for path in loaded.game_data_yaml.iter().flat_map(|y| paths_in_yaml(y)) {
+            out.extend(texture_path_variants(path).iter().map(|v| xxh64(v.as_bytes(), 0)));
         }
         out
     }
+}
+
+/// What may be a path in the text of a `game_data.yaml`.
+pub(crate) fn paths_in_yaml(yaml: &str) -> impl Iterator<Item = &str> {
+    yaml.split(|c: char| c.is_whitespace() || "\"',:[]{}".contains(c)).filter(|tok| tok.contains('/'))
 }
 
 /// `wad:path` (or `wad:hash`) of a mod entry.

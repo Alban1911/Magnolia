@@ -125,7 +125,7 @@ fn condense_other_warning(s: &str) -> String {
 
 /// Notes with a count, by a part of their text: what the card says instead (`#`: the count, added up over
 /// the parts of the mod), and whether it shows in the game.
-const COUNTED: [(&str, &str, bool); 11] = [
+const COUNTED: [(&str, &str, bool); 14] = [
     (
         "target paths that don't exist in this patch",
         "# unused file(s) from an older patch were skipped (no effect in-game).",
@@ -144,12 +144,27 @@ const COUNTED: [(&str, &str, bool); 11] = [
     ),
     ("not installed: only files of other WADs", "# file(s) meant for other champions or maps were left out.", false),
     ("file(s) are in the mod twice", "# file(s) are in the mod twice: the one its other files load is used.", false),
+    (
+        "smaller texture copies (2x_, 4x_) left out",
+        "# smaller texture copies the game doesn't look for were left out.",
+        false,
+    ),
     ("of its skins are not in this game version", "# of its skins don't exist in the game.", false),
     ("are not mod content", "# extra non-mod file(s) in the archive were ignored.", false),
     (
         "were resized to match their stock slot size",
         "# texture(s) were resized to the size the game has room for.",
         false,
+    ),
+    (
+        "were re-encoded to fit their stock slot in place",
+        "# texture(s) were re-encoded to fit their stock slot in place.",
+        false,
+    ),
+    (
+        "only fit their stock slot at a lower quality",
+        "# texture(s) don't fit at full quality and keep their default look.",
+        true,
     ),
     (
         "had conflicting mod variants",

@@ -102,11 +102,33 @@ pub(super) fn resize_in_place(
     entry: &TocEntry,
     data: &[u8],
 ) -> Option<(Vec<u8>, i32)> {
+    resize_in_place_levels(index, wad_rel, entry, data, &[MEASURE_LEVEL, TIGHT_LEVEL])
+}
+
+/// Same as [`resize_in_place`], also trying maximum zstd compression (level 22): used for the few
+/// textures referenced only by non-BIN files (e.g. compiled Lua scripts), so they keep full stock
+/// dimensions whenever level 22 bridges a tight slot budget.
+pub(super) fn resize_in_place_deep(
+    index: &GameIndex,
+    wad_rel: &str,
+    entry: &TocEntry,
+    data: &[u8],
+) -> Option<(Vec<u8>, i32)> {
+    resize_in_place_levels(index, wad_rel, entry, data, &[MEASURE_LEVEL, TIGHT_LEVEL, 22])
+}
+
+fn resize_in_place_levels(
+    index: &GameIndex,
+    wad_rel: &str,
+    entry: &TocEntry,
+    data: &[u8],
+    levels: &[i32],
+) -> Option<(Vec<u8>, i32)> {
     let stock = index.read_entry(wad_rel, entry).ok()?;
     let dims = SlotDims::from(entry);
     downscale_for_slot(data, &stock, |cand| {
         let level = if dims.typ == wad::TYPE_ZSTD {
-            resized_fit(&cand, entry)?
+            resized_fit(&cand, entry, levels)?
         } else {
             fit(&PayloadSize::measure_at(&cand, MEASURE_LEVEL), dims).ok()?;
             MEASURE_LEVEL
@@ -115,12 +137,15 @@ pub(super) fn resize_in_place(
     })
 }
 
+/// The least the slow zstd levels leave of a texture's frame at [`MEASURE_LEVEL`], in percent: true of 99 in 100
+/// of 1,785 candidates made from stock textures (half of them keep more than 91 %). A resized texture that
+/// needs more than that has simpler candidates after it, each of which would cost the slow levels too.
+const SLOW_LEVELS_LEAVE: u64 = 70;
+
 /// The level a resized texture fits the type-3 slot `entry` at. Exact for this one slot: it is
 /// padded to the slot's size (as `prepare_for_slot_at_level` does) and ONE zstd frame is measured
-/// instead of 4 padded tiers up to 256 KiB. Levels 3 and 19 only: when level 19 is still short,
-/// `downscale_for_slot` halves the texture once and it fits easily at level 3, sooner than slow
-/// level 22 would tell.
-fn resized_fit(cand: &[u8], entry: &TocEntry) -> Option<i32> {
+/// instead of 4 padded tiers up to 256 KiB.
+fn resized_fit(cand: &[u8], entry: &TocEntry, levels: &[i32]) -> Option<i32> {
     let usz = entry.usz as usize;
     let budget = prefix_budget(entry.csz as usize) as u64;
     if budget < MIN_ALIGN_BUDGET || cand.len() > usz {
@@ -138,5 +163,13 @@ fn resized_fit(cand: &[u8], entry: &TocEntry) -> Option<i32> {
         dds.resize(usz, 0);
         Cow::Owned(dds)
     };
-    first_level(&padded, &[MEASURE_LEVEL, TIGHT_LEVEL], budget)
+    let (&quick, slow) = levels.split_first()?;
+    let len = frame_len(&padded, quick)? + SKIPPABLE_HEADER;
+    if len <= budget {
+        return Some(quick);
+    }
+    if len * SLOW_LEVELS_LEAVE / 100 > budget {
+        return None;
+    }
+    first_level(&padded, slow, budget)
 }

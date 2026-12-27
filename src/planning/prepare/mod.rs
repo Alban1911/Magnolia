@@ -1,11 +1,14 @@
 //! What happens to a mod's files between loading the archive and planning it.
 //!
-//! [`repair_mod`] and [`prepare_mod`] run on the freshly loaded mod each time it is opened
-//! (`stack_solver::open`), with the same `reduction`, so conditions and apply always see the same bytes. They
-//! must be pure functions of the mod, the stock install and `reduction`.
+//! [`leave_out_small_copies`], [`repair_mod`] and [`prepare_mod`] run on the freshly loaded mod each time it is
+//! opened (`stack_solver::open`), with the same `reduction`, so conditions and apply always see the same bytes.
+//! They must be pure functions of the mod, the stock install and `reduction`.
 //!
-//! A mod made for an older version of the game is repaired first: its values get the types of the installed one
-//! ([`outdated`]), and links to BINs the game has under another name now lead there again ([`links`]). A sound
+//! Smaller copies of textures that nothing can load are left out before anything else ([`copies`]).
+//!
+//! A mod made for an older version of the game is repaired first: files, objects and BINs the game has under
+//! another name now are found again ([`renamed`], [`entries`], [`links`]), and values get the types of the
+//! installed game ([`outdated`]). A sound
 //! package the mod ships empty becomes one without sounds ([`empty`]), and a texture of a size no GPU takes gets
 //! the next one that is ([`whole_blocks`]).
 //!
@@ -36,32 +39,53 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use xxhash_rust::{xxh3::xxh3_128, xxh64::xxh64};
 
+mod copies;
 mod empty;
+mod entries;
 mod links;
 mod missing;
 mod outdated;
 mod pixels;
 mod reduce;
+mod renamed;
 mod share;
 
+pub use copies::leave_out_small_copies;
 pub use reduce::MAX_REDUCTION;
 
 /// What [`repair_mod`] found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repairs {
-    /// Values and links brought up to date.
+    /// Values, links and names brought up to date.
     pub done: usize,
-    /// Values of an old type that could not be: the game skips them.
+    /// Values of an old type that could not be: the game skips them. And edits of objects that are gone.
     pub left: usize,
-    /// Files the mod's BINs name that neither it nor the game has.
+    /// Files the mod's BINs name that neither it nor the game has, but for `never_there`.
     pub missing: usize,
+    /// Those of them in a folder only the mod has: its author left them out, no update took them away.
+    #[serde(default)]
+    pub never_there: usize,
 }
 
-/// Bring the BINs of a mod made for an older version of the game up to date, in place.
-pub fn repair_mod(loaded: &mut LoadedMod, index: &GameIndex) -> Repairs {
-    let (values, left) = outdated::update_types(loaded, index);
+/// Bring the BINs and edits of a mod made for an older version of the game up to date, in place. `excluded`:
+/// WADs that are not as the game installed them.
+pub fn repair_mod(loaded: &mut LoadedMod, index: &GameIndex, excluded: &[&str]) -> Repairs {
+    let (objects, lost) = entries::update_entries(loaded, index, excluded);
+    // First: a value that gets a new type may name its file by hash from then on.
+    let files = renamed::update_paths(loaded, index);
+    let (values, left) = outdated::update_types(loaded, index, &files.former);
     let links = links::update_links(loaded, index);
-    Repairs { done: values + links, left, missing: missing::missing_files(loaded, index) }
+    Repairs {
+        done: objects + files.done + values + links,
+        left: lost + left,
+        missing: missing::missing_files(loaded, index, &files.never_there),
+        never_there: files.never_there.len(),
+    }
+}
+
+/// A file of the game.
+fn stock_file(index: &GameIndex, path: u64) -> Option<Vec<u8>> {
+    index.read_hash(index.owners_of(path).first()?, path).ok()?
 }
 
 /// Shrink the files of `loaded` in place. Returns one note per lossy change (empty at step 0).

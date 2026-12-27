@@ -22,21 +22,33 @@ use xxhash_rust::xxh64::xxh64;
 mod editor;
 mod edits;
 mod join;
+mod moved;
 mod schema;
 mod values;
 
 use editor::Editor;
 pub use join::join_game_data;
+pub(crate) use moved::{entry_names, follow_entries, Moved};
 use schema::{hash_width, parse_path, Segment, Sub};
 pub use schema::{ClassSchema, Shape};
 use values::*;
 
 /// The edits of one target BIN.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GameDataModule {
     pub target: String,
     pub target_hash: u64,
     pub edits: Vec<YVal>,
+}
+
+/// One module from a `game_data.yaml` document, before entry-selected modules are bound to their
+/// declaring BINs in the install.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParsedGameDataModule {
+    /// Bound to one BIN by path or hash (`target:`).
+    Target(GameDataModule),
+    /// Bound per entry name to every stock BIN declaring that object (`entries:`).
+    Entries(Vec<(String, YVal)>),
 }
 
 /// What applying the edits of one target BIN did.
@@ -134,11 +146,108 @@ fn kind_from_name(name: &str) -> Option<u8> {
     }
 }
 
-/// Parse a `game_data.yaml` document: `version` (optional, 1) and `modules` (a list of
-/// `{ name?, target, edits: [batch, ...] }` or the compact form where the module's own keys are the
-/// single batch). Strict: anything this parser does not understand is an error, never ignored.
-pub fn parse_game_data_yaml(yaml_text: &str) -> Result<Vec<GameDataModule>> {
-    let doc: YVal = serde_yaml::from_str(yaml_text)?;
+/// A `game_data.yaml` document with LeagueToolkit's YAML tags written out as the mappings they stand for, as
+/// in the compiled form of a `.modpkg`: `!ref`, `!u32` and the other types, `!pointer`, `!embed` (with or
+/// without `(Class)`), and `!Class` for a new object under the `objects` of a batch of edits.
+pub(crate) fn read_document(yaml_text: &str) -> Result<YVal> {
+    let mut doc: YVal = serde_yaml::from_str(yaml_text)?;
+    if let Some(modules) = doc.get_mut("modules").and_then(YVal::as_sequence_mut) {
+        for module in modules {
+            // The batches of a module, or its own keys as the only one.
+            tag_new_objects(module)?;
+            for batch in module.get_mut("edits").and_then(YVal::as_sequence_mut).into_iter().flatten() {
+                tag_new_objects(batch)?;
+            }
+        }
+    }
+    without_tags(doc)
+}
+
+/// Write out the class tags of the new objects of `batch`: `Name: !Class {..}`.
+fn tag_new_objects(batch: &mut YVal) -> Result<()> {
+    let Some(objects) = batch.get_mut("objects").and_then(YVal::as_mapping_mut) else { return Ok(()) };
+    for (_, object) in objects.iter_mut() {
+        if let YVal::Tagged(tagged) = object {
+            let class = tag_name(&tagged.tag);
+            let fields = std::mem::take(&mut tagged.value);
+            *object = struct_body(&class, Some(&class), fields)?;
+        }
+    }
+    Ok(())
+}
+
+/// The name of a YAML tag, without the `!`.
+fn tag_name(tag: &serde_yaml::value::Tag) -> String {
+    let tag = tag.to_string();
+    tag.strip_prefix('!').unwrap_or(&tag).to_string()
+}
+
+/// `{class, set}` of a tagged value whose fields are `fields`.
+fn struct_body(tag: &str, class: Option<&str>, fields: YVal) -> Result<YVal> {
+    let mut body = Mapping::new();
+    if let Some(class) = class {
+        body.insert(YVal::from("class"), YVal::from(class));
+    }
+    match fields {
+        YVal::Null => {}
+        YVal::Mapping(m) if m.is_empty() => {}
+        YVal::Mapping(m) => {
+            body.insert(YVal::from("set"), YVal::Mapping(m));
+        }
+        _ => bail!("game_data.yaml: the value of '!{tag}' must be a mapping or null"),
+    }
+    Ok(YVal::Mapping(body))
+}
+
+/// `val` with every tag in it written out.
+fn without_tags(val: YVal) -> Result<YVal> {
+    Ok(match val {
+        YVal::Sequence(items) => YVal::Sequence(items.into_iter().map(without_tags).collect::<Result<_>>()?),
+        YVal::Mapping(map) => {
+            YVal::Mapping(map.into_iter().map(|(k, v)| Ok((k, without_tags(v)?))).collect::<Result<_>>()?)
+        }
+        YVal::Tagged(tagged) => {
+            let tag = tag_name(&tagged.tag);
+            let inner = without_tags(tagged.value)?;
+            let (key, inner) = match parse_struct_tag(&tag)? {
+                // The null pointer.
+                Some((which, None)) if inner.is_null() => (which.to_string(), YVal::Null),
+                Some((which, class)) => (which.to_string(), struct_body(&tag, class, inner)?),
+                None if tag == "ref" || kind_from_name(&tag).is_some() => (tag, inner),
+                None => bail!("unsupported game_data YAML tag '!{tag}'"),
+            };
+            YVal::Mapping(Mapping::from_iter([(YVal::from(key), inner)]))
+        }
+        other => other,
+    })
+}
+
+/// Parse `pointer`, `embed`, `pointer(Class)`, or `embed(Class)`.
+fn parse_struct_tag(tag: &str) -> Result<Option<(&'static str, Option<&str>)>> {
+    for which in ["pointer", "embed"] {
+        if tag == which {
+            return Ok(Some((which, None)));
+        }
+        if let Some(rest) = tag.strip_prefix(which).and_then(|s| s.strip_prefix('(')) {
+            let Some(cls) = rest.strip_suffix(')') else {
+                bail!("game_data.yaml: malformed tag '!{tag}'");
+            };
+            if cls.is_empty() {
+                bail!("game_data.yaml: empty class in tag '!{tag}'");
+            }
+            return Ok(Some((which, Some(cls))));
+        }
+    }
+    Ok(None)
+}
+
+const RESERVED_BINDINGS: [&str; 5] = ["overrides", "objects", "links", "+links", "-links"];
+
+/// Parse a `game_data.yaml` document: `version` (optional, 1) and `modules` (each either a
+/// `target:` module with `edits:` or compact keys, or an `entries:` module selecting objects by
+/// entry name). Strict: anything this parser does not understand is an error, never ignored.
+pub fn parse_game_data_document(yaml_text: &str) -> Result<Vec<ParsedGameDataModule>> {
+    let doc = read_document(yaml_text)?;
     let Some(map) = doc.as_mapping() else {
         bail!("game_data.yaml: the document is not a mapping");
     };
@@ -165,6 +274,53 @@ pub fn parse_game_data_yaml(yaml_text: &str) -> Result<Vec<GameDataModule>> {
         let Some(m) = raw.as_mapping() else {
             bail!("game_data.yaml: module #{} is not a mapping", i + 1);
         };
+        let has_target = m.contains_key("target");
+        let has_entries = m.contains_key("entries");
+        if has_target && has_entries {
+            bail!("game_data.yaml: module #{} cannot have both 'target' and 'entries'", i + 1);
+        }
+        if !has_target && !has_entries {
+            bail!("game_data.yaml: module #{} has neither 'target' nor 'entries'", i + 1);
+        }
+        if has_entries {
+            for (k, _) in m {
+                if !matches!(k.as_str(), Some("entries" | "name" | "origin")) {
+                    bail!(
+                        "unsupported game_data feature: module key '{}' next to 'entries' (module #{})",
+                        yaml_key_str(k),
+                        i + 1
+                    );
+                }
+            }
+            let Some(entries_map) = m.get("entries").and_then(YVal::as_mapping) else {
+                bail!("game_data.yaml: 'entries' of module #{} is not a mapping", i + 1);
+            };
+            let mut entries = Vec::with_capacity(entries_map.len());
+            for (ek, ev) in entries_map {
+                let name = yaml_key_str(ek);
+                if name.is_empty() {
+                    bail!("game_data.yaml: module #{} has an empty entry name", i + 1);
+                }
+                if RESERVED_BINDINGS.contains(&name.as_str()) {
+                    bail!("game_data.yaml: module #{}: reserved key '{name}' cannot be an entry name", i + 1);
+                }
+                let Some(em) = ev.as_mapping() else {
+                    bail!("game_data.yaml: entry '{name}' in module #{} is not a mapping", i + 1);
+                };
+                for forbidden in ["overrides", "objects"] {
+                    if em.contains_key(forbidden) {
+                        bail!(
+                            "unsupported game_data feature: '{forbidden}' is not allowed inside entry '{name}' (module #{})",
+                            i + 1
+                        );
+                    }
+                }
+                entries.push((name, ev.clone()));
+            }
+            out.push(ParsedGameDataModule::Entries(entries));
+            continue;
+        }
+
         let Some(target) = m.get("target").and_then(|v| v.as_str()) else {
             bail!("game_data.yaml: module #{} has no 'target' string", i + 1);
         };
@@ -187,9 +343,82 @@ pub fn parse_game_data_yaml(yaml_text: &str) -> Result<Vec<GameDataModule>> {
             let own = |k: &YVal| k.as_str().is_some_and(|k| !matches!(k, "target" | "name" | "origin"));
             vec![YVal::Mapping(m.iter().filter(|(k, _)| own(k)).map(|(k, v)| (k.clone(), v.clone())).collect())]
         };
-        out.push(GameDataModule { target: target.to_string(), target_hash: target_hash_of(target), edits });
+        out.push(ParsedGameDataModule::Target(GameDataModule {
+            target: target.to_string(),
+            target_hash: target_hash_of(target),
+            edits,
+        }));
     }
     Ok(out)
+}
+
+/// Bind every [`ParsedGameDataModule::Entries`] module to the stock BIN(s) declaring each entry.
+/// `find_bins` is called only when at least one entry must be resolved, and maps each requested
+/// object hash (`u32`) to the path hashes (`u64`) of the BINs that declare it.
+pub fn resolve_game_data_modules(
+    parsed: Vec<ParsedGameDataModule>,
+    find_bins: impl FnOnce(&HashSet<u32>) -> Result<HashMap<u32, Vec<u64>>>,
+) -> Result<Vec<GameDataModule>> {
+    let mut needed: HashSet<u32> = HashSet::new();
+    for m in &parsed {
+        if let ParsedGameDataModule::Entries(entries) = m {
+            for (name, _) in entries {
+                needed.insert(entry_hash(name));
+            }
+        }
+    }
+    let owners = if needed.is_empty() { HashMap::new() } else { find_bins(&needed)? };
+
+    let mut out = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    for m in parsed {
+        match m {
+            ParsedGameDataModule::Target(t) => out.push(t),
+            ParsedGameDataModule::Entries(entries) => {
+                for (name, body) in entries {
+                    let h = entry_hash(&name);
+                    let Some(bins) = owners.get(&h).filter(|v| !v.is_empty()) else {
+                        unresolved.push(format!("'{name}' ({h:08x})"));
+                        continue;
+                    };
+                    let mut sorted = bins.clone();
+                    sorted.sort_unstable();
+                    sorted.dedup();
+                    let mut batch = Mapping::new();
+                    batch.insert(YVal::String(name), body);
+                    let batch = YVal::Mapping(batch);
+                    for bin_hash in sorted {
+                        out.push(GameDataModule {
+                            target: format!("{bin_hash:016x}"),
+                            target_hash: bin_hash,
+                            edits: vec![batch.clone()],
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if !unresolved.is_empty() {
+        bail!(
+            "game_data.yaml: {} entry/entries declared by no installed BIN:\n{}",
+            unresolved.len(),
+            list_lines(&unresolved, 20)
+        );
+    }
+    Ok(out)
+}
+
+/// Parse a `game_data.yaml` document whose modules all specify `target:` directly.
+pub fn parse_game_data_yaml(yaml_text: &str) -> Result<Vec<GameDataModule>> {
+    parse_game_data_document(yaml_text)?
+        .into_iter()
+        .map(|m| match m {
+            ParsedGameDataModule::Target(t) => Ok(t),
+            ParsedGameDataModule::Entries(_) => {
+                bail!("game_data.yaml: 'entries' module requires the League install index to resolve targets")
+            }
+        })
+        .collect()
 }
 
 /// Add the objects of a BIN to `out`, for `ref`s to another BIN than the target. The first BIN that

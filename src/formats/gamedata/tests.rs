@@ -277,3 +277,184 @@ fn a_joined_document_does_what_each_does() {
     assert_ne!(one_by_one, one_object_bin());
     assert!(edit_all(&[join_game_data(&documents).unwrap()]) == one_by_one);
 }
+
+#[test]
+fn yaml_tags_normalize_to_canonical_edits() {
+    let inner = BinStruct {
+        class_hash: fnv1a_32("Inner"),
+        fields: vec![BinField { name: fnv1a_32("x"), value: BinValue::Fixed(KIND_U32, 1u32.to_le_bytes().to_vec()) }],
+    };
+    let obj = BinObject {
+        path_hash: fnv1a_32("Obj"),
+        class_hash: fnv1a_32("Cls"),
+        fields: vec![
+            BinField { name: fnv1a_32("mValue"), value: BinValue::Fixed(KIND_U32, 5u32.to_le_bytes().to_vec()) },
+            BinField { name: fnv1a_32("mCopy"), value: BinValue::Fixed(KIND_U32, 0u32.to_le_bytes().to_vec()) },
+            BinField { name: fnv1a_32("mPtr"), value: BinValue::Struct(KIND_POINTER, Some(inner.clone())) },
+            BinField { name: fnv1a_32("mEmb"), value: BinValue::Struct(KIND_EMBED, Some(inner)) },
+        ],
+    };
+    let bin = PropBin {
+        version: 3,
+        classes: vec![obj.class_hash],
+        objects: vec![encode_object(&obj).unwrap()],
+        ..Default::default()
+    }
+    .to_bytes();
+
+    let yaml = "\
+version: 1
+modules:
+- target: data/a.bin
+  edits:
+  - objects:
+      Created: !Cls
+        mValue: !u32 42
+    Obj:
+      mValue: !u32 9
+      mCopy: !ref Obj:mValue
+      mPtr: !pointer(Inner)
+        x: 77
+      mEmb: !embed(Inner)
+        x: 88
+";
+    let mods = parse_game_data_yaml(yaml).unwrap();
+    let (out, rep) = apply(&bin, &mods[0].edits).unwrap();
+    assert!(rep.is_complete(), "{:?}", rep.skipped_details);
+    let pb = PropBin::parse(&out).unwrap();
+    assert_eq!(pb.objects.len(), 2);
+    let o0 = decode_object(pb.classes[0], &pb.objects[0]).unwrap();
+    assert_eq!(field(&o0.fields, fnv1a_32("mValue")), Some(&BinValue::Fixed(KIND_U32, 9u32.to_le_bytes().to_vec())));
+    assert_eq!(field(&o0.fields, fnv1a_32("mCopy")), Some(&BinValue::Fixed(KIND_U32, 5u32.to_le_bytes().to_vec())));
+    let Some(BinValue::Struct(KIND_POINTER, Some(p))) = field(&o0.fields, fnv1a_32("mPtr")) else { panic!() };
+    assert_eq!(field(&p.fields, fnv1a_32("x")), Some(&BinValue::Fixed(KIND_U32, 77u32.to_le_bytes().to_vec())));
+    let Some(BinValue::Struct(KIND_EMBED, Some(e))) = field(&o0.fields, fnv1a_32("mEmb")) else { panic!() };
+    assert_eq!(field(&e.fields, fnv1a_32("x")), Some(&BinValue::Fixed(KIND_U32, 88u32.to_le_bytes().to_vec())));
+    let o1 = decode_object(pb.classes[1], &pb.objects[1]).unwrap();
+    assert_eq!(field(&o1.fields, fnv1a_32("mValue")), Some(&BinValue::Fixed(KIND_U32, 42u32.to_le_bytes().to_vec())));
+
+    // Null pointer tag works too.
+    let null_mods = parse_game_data_yaml("modules:\n- target: data/a.bin\n  Obj:\n    mPtr: !pointer\n").unwrap();
+    let (out2, rep2) = apply(&bin, &null_mods[0].edits).unwrap();
+    assert!(rep2.is_complete(), "{:?}", rep2.skipped_details);
+    let o2 =
+        decode_object(PropBin::parse(&out2).unwrap().classes[0], &PropBin::parse(&out2).unwrap().objects[0]).unwrap();
+    assert_eq!(field(&o2.fields, fnv1a_32("mPtr")), Some(&BinValue::Struct(KIND_POINTER, None)));
+}
+
+#[test]
+fn entries_modules_parse_validate_resolve_and_join() {
+    let doc = "\
+version: 1
+modules:
+- name: spells
+  origin: { manifest: game_data.yaml, source: null, module: 0 }
+  entries:
+    Characters/Foo/Spells/Q:
+      mValue: 9
+      links: data/extra.bin
+";
+    let parsed = parse_game_data_document(doc).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(parse_game_data_yaml(doc).is_err(), "unresolved entries require an install index");
+
+    // Multi-BIN fan-out with dedup.
+    let h = entry_hash("Characters/Foo/Spells/Q");
+    let resolved = resolve_game_data_modules(parsed.clone(), |needed| {
+        assert!(needed.contains(&h));
+        Ok(HashMap::from([(h, vec![0x20, 0x10, 0x20])]))
+    })
+    .unwrap();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!((resolved[0].target_hash, resolved[1].target_hash), (0x10, 0x20));
+    assert_eq!(resolved[0].target, "0000000000000010");
+
+    // Unresolved entry fails strictly.
+    assert!(resolve_game_data_modules(parsed, |_| Ok(HashMap::new())).is_err());
+
+    // Empty `entries: {}` never queries the object index.
+    let empty = parse_game_data_document("modules:\n- entries: {}\n").unwrap();
+    let out = resolve_game_data_modules(empty, |_| panic!("must not query index for empty entries")).unwrap();
+    assert!(out.is_empty());
+
+    // Validation rejects malformed entries modules.
+    for bad in [
+        "modules:\n- target: data/a.bin\n  entries: {}\n",
+        "modules:\n- entries: {}\n  edits: []\n",
+        "modules:\n- entries: []\n",
+        "modules:\n- entries:\n    objects: {a: 1}\n",
+        "modules:\n- entries:\n    Obj:\n      objects: {New: {class: Cls}}\n",
+        "modules:\n- entries:\n    Obj:\n      overrides: [a.bin]\n",
+    ] {
+        assert!(parse_game_data_document(bad).is_err(), "should fail: {bad}");
+    }
+
+    // Joining `entries:` modules: disjoint properties succeed, conflicting values refuse, and an
+    // `entries:` module conflicts with a `target:` module changing the same object differently.
+    let e1 = "modules:\n- entries:\n    Obj: {mValue: !u32 1}\n".to_string();
+    let e2 = "modules:\n- entries:\n    Obj: {mOther: 2}\n".to_string();
+    let e_clash = "modules:\n- entries:\n    Obj: {mValue: 3}\n".to_string();
+    let joined = join_game_data(&[e1.clone(), e2]).unwrap();
+    assert_eq!(parse_game_data_document(&joined).unwrap().len(), 2);
+    assert!(join_game_data(&[e1.clone(), e_clash]).is_err());
+    assert!(join_game_data(&[e1, document("data/a.bin", "{Obj: {mValue: 2}}")]).is_err());
+}
+
+/// `!Class` makes a new object only under the `objects` of a batch: a property that has that name is a value
+/// like any other.
+#[test]
+fn a_property_named_objects_is_no_list_of_new_objects() {
+    let read = |yaml: &str| parse_game_data_document(yaml).unwrap();
+    let tagged = "modules:\n- target: a.bin\n  Obj:\n    objects:\n      a: !pointer(Foo) {x: 1}\n      b: !u32 2\n";
+    let plain = "modules:\n- target: a.bin\n  Obj:\n    objects:\n      a: {pointer: {class: Foo, set: {x: 1}}}\n      b: {u32: 2}\n";
+    assert_eq!(read(tagged), read(plain));
+    let (tagged, plain) = ("objects: {New: !Foo {x: 1}}", "objects: {New: {class: Foo, set: {x: 1}}}");
+    for before in ["", "edits:\n  - "] {
+        let document = |edits: &str| format!("modules:\n- target: a.bin\n  {before}{edits}\n");
+        assert_eq!(read(&document(tagged)), read(&document(plain)));
+    }
+    assert!(parse_game_data_document("modules:\n- target: a.bin\n  Obj: {objects: {a: !Foo {x: 1}}}\n").is_err());
+}
+
+/// Entries that moved are named by hash, and the edits that need one that is gone are taken out.
+#[test]
+fn entries_follow_the_objects_that_moved() {
+    let yaml = "modules:
+- target: data/a.bin
+  Gone: {mValue: 1}
+- entries:
+    Here: {mValue: !ref 'Moved:mSpell.mValue', mSpell: {mOther: !ref 'Gone:mValue', mList: [1, !ref 'Gone:mValue']}}
+    Moved: {mValue: 1.0, mSpell.mOther: !ref 'Gone:mValue'}
+    Gone: {mValue: 2}
+    Reads: {mValue: !ref 'Gone:mValue'}
+    Nothing: {}
+- entries:
+    Moved: {mThird: 3}
+    Older: {mValue: 4}
+- entries:
+    Gone: {mFourth: 4}
+";
+    let mut doc = read_document(yaml).unwrap();
+    let names: Vec<String> = entry_names(&doc).into_iter().collect();
+    assert_eq!(names, ["Gone", "Here", "Moved", "Nothing", "Older", "Reads"]);
+    // `Older` is what an earlier patch called `Here`.
+    let moved: Moved = [("Moved", Some(0xABC)), ("Older", Some(entry_hash("Here"))), ("Gone", None)]
+        .map(|(n, to)| (n.into(), to))
+        .into();
+    assert_eq!(follow_entries(&mut doc, &moved), (1, 6));
+    let now = "modules:
+- target: data/a.bin
+  Gone: {mValue: 1}
+- entries:
+    Here: {mValue: !ref '0x00000abc:mSpell.mValue'}
+    '0x00000abc': {mValue: 1.0}
+    Nothing: {}
+- entries:
+    '0x00000abc': {mThird: 3}
+";
+    assert_eq!(doc, read_document(now).unwrap());
+    // Written out, it is the same document.
+    let text = serde_yaml::to_string(&doc).unwrap();
+    assert_eq!(parse_game_data_document(&text).unwrap(), parse_game_data_document(now).unwrap());
+    assert_eq!(follow_entries(&mut doc, &moved), (0, 0));
+}

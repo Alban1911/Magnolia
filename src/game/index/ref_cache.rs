@@ -12,15 +12,19 @@ const REF_SCAN_VERSION: u32 = 4;
 
 const REF_CACHE_MAGIC: &[u8; 8] = b"MGREFS03";
 
-/// Folder of the persistent reference cache: `refs` next to the container cache of the state
-/// folder ([`ContainerStore`]), `None` (memory only) when no state folder is set. Entries
+/// Folder of a persistent per-WAD cache (`refs`, `objs`, …) next to the container cache of the
+/// state folder ([`ContainerStore`]), `None` (memory only) when no state folder is set. Entries
 /// are keyed by the WAD's TOC (data checksums included), so a patched or modified WAD never reuses
 /// a stale entry.
-fn ref_cache_dir() -> Option<PathBuf> {
-    ContainerStore::global().dir().map(|d| d.join("refs"))
+pub(super) fn cache_subdir(sub: &str) -> Option<PathBuf> {
+    ContainerStore::global().dir().map(|d| d.join(sub))
 }
 
-fn ref_cache_prefix(name: &str) -> String {
+fn ref_cache_dir() -> Option<PathBuf> {
+    cache_subdir("refs")
+}
+
+pub(super) fn ref_cache_prefix(name: &str) -> String {
     format!("{}-", name.replace(['/', '\\'], "_"))
 }
 
@@ -29,6 +33,14 @@ fn ref_cache_file(name: &str, key: u64) -> String {
 }
 
 impl GameIndex {
+    /// Read the cached references of WAD `id` from disk if present, without computing them.
+    pub(super) fn read_cached_refs(&self, id: u16) -> Result<Option<WadRefs>> {
+        let Some(dir) = ref_cache_dir() else { return Ok(None) };
+        let name = &self.wads[id as usize].name.file_lower;
+        let key = self.ref_cache_key(id)?;
+        Ok(std::fs::read(dir.join(ref_cache_file(name, key))).ok().and_then(|b| decode_refs(&b)))
+    }
+
     /// The references of WAD `id` from the cache folder, else computed (and stored there when they are
     /// known to be the stock ones).
     pub(super) fn cached_refs(&self, id: u16) -> Result<WadRefs> {
@@ -51,12 +63,12 @@ impl GameIndex {
         Ok(v)
     }
 
-    /// Key of the reference cache of WAD `id`: the scanner version and every TOC entry (with its data
-    /// checksum).
-    fn ref_cache_key(&self, id: u16) -> Result<u64> {
+    /// Key of a TOC-derived cache of WAD `id`: the scanner `version` and every TOC entry (with its
+    /// data checksum).
+    pub(super) fn toc_cache_key(&self, id: u16, version: u32) -> Result<u64> {
         let toc = self.toc_id(id)?;
         let mut buf: Vec<u8> = Vec::with_capacity(toc.len() * 33 + 16);
-        buf.extend_from_slice(&REF_SCAN_VERSION.to_le_bytes());
+        buf.extend_from_slice(&version.to_le_bytes());
         for e in toc.iter() {
             buf.extend_from_slice(&e.path_hash.to_le_bytes());
             buf.extend_from_slice(&e.off.to_le_bytes());
@@ -66,6 +78,12 @@ impl GameIndex {
             buf.extend_from_slice(&e.checksum.to_le_bytes());
         }
         Ok(xxhash_rust::xxh3::xxh3_64(&buf))
+    }
+
+    /// Key of the reference cache of WAD `id`: the scanner version and every TOC entry (with its data
+    /// checksum).
+    fn ref_cache_key(&self, id: u16) -> Result<u64> {
+        self.toc_cache_key(id, REF_SCAN_VERSION)
     }
 }
 

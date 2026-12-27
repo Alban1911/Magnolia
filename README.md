@@ -76,7 +76,7 @@ too large for the game are always resized to the game's own sizes.
 
 **Mods made for an older patch.** Riot changes how skin files are written, which can crash the game or remove effects.
 Magnolia repairs such a mod each time it installs it, from the files of the installed game: data whose type has changed,
-shared files that have another name now, and textures of a size graphics cards refuse. The mod file stays as it is.
+files and spells that have another name now, and textures of a size graphics cards refuse. The mod file stays as it is.
 After every League update all mods are checked again. The card of such a mod says *Repaired*, or *Outdated* when something
 in it can't be repaired: look for a newer version then.
 

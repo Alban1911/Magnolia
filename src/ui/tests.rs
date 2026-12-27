@@ -408,7 +408,7 @@ fn mod_warnings_are_condensed_and_deduplicated() {
 /// than when it was first looked at.
 #[test]
 fn outdated_mods_are_marked() {
-    let found = |done, left, missing| Repairs { done, left, missing };
+    let found = |done, left, missing| Repairs { done, left, missing, never_there: 0 };
     let says = |r: Repairs, at_first| outdated(&r, at_first).map(|o| (o.repaired, o.text.contains("newer version")));
     assert_eq!(says(found(0, 0, 0), 0), None);
     assert_eq!(says(found(0, 0, 3), 3), None, "its author left them out");
@@ -417,6 +417,12 @@ fn outdated_mods_are_marked() {
     assert_eq!(says(found(0, 2, 0), 0), Some((false, true)));
     assert_eq!(says(found(0, 0, 4), 3), Some((false, true)), "an update of the game took one away");
     assert!(outdated(&found(1, 1, 0), 0).unwrap().text.contains("1 part of it no longer works:"));
+    // What its author left out is said, but is no reason to look for a newer version.
+    let without = |never_there, r: Repairs| Repairs { never_there, ..r };
+    assert_eq!(says(without(4, found(0, 0, 0)), 0), None);
+    assert_eq!(says(without(4, found(9, 0, 0)), 0), Some((true, false)));
+    assert!(outdated(&without(4, found(9, 0, 0)), 0).unwrap().text.contains("names 4 files that were never in it"));
+    assert!(outdated(&without(1, found(9, 1, 0)), 0).unwrap().text.contains("names a file that was never in it"));
 
     let (app, dir) = test_app("outdated");
     app.mods.lock().unwrap().push(library_mod("m", Path::new("m.fantome"), false));
@@ -695,6 +701,25 @@ fn quality_comes_back_when_it_shows() {
     app.settings.lock().unwrap().allow_reduced_textures = false;
     assert_eq!((flip(&[]), s.step("u")), ("u".to_string(), 0));
     flip(&[("u", false)]);
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// An icon that only fits its place at a lower quality comes and goes with the setting, while its mod stays.
+#[test]
+fn a_texture_that_must_lose_quality_follows_the_setting() {
+    let s = Applied::with_script_icon("for_app_icon");
+    let (app, dir) = app_with("icon", &s);
+    assert!(s.icon_changed());
+    for allowed in [false, true, true, false] {
+        app.settings.lock().unwrap().allow_reduced_textures = allowed;
+        let (job, on) = flip(&app, &s, &[]);
+        assert!(on == ["a"] && job.problems.is_empty(), "{job:?}");
+        assert_eq!(s.icon_changed(), allowed);
+        let card = page_state(&app)["mods"][0].to_string();
+        assert_eq!(card.contains("keep their default look"), !allowed, "{card}");
+    }
+    flip(&app, &s, &[("a", false)]);
     s.assert_stock();
     let _ = fs::remove_dir_all(&dir);
 }

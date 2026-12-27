@@ -2,6 +2,7 @@
 
 use super::super::fits::{in_place_fit, resize_in_place, shrink_in_place};
 use super::super::resolve::Resolved;
+use super::super::warnings::shared_slots_warning;
 use super::super::{label_of, wad_file_name, FileKey, Placement, PlannedFile};
 use super::Planner;
 use crate::files::norm_path;
@@ -202,9 +203,7 @@ impl<'a> Planner<'a, '_> {
             }
         }
         if shared_tex_conflicts > 0 {
-            self.plan.warnings.push(format!(
-                "{shared_tex_conflicts} shared stock texture slot(s) had conflicting mod variants (kept one variant in place)"
-            ));
+            self.plan.warnings.push(shared_slots_warning(shared_tex_conflicts));
         }
         self.plan.remove(&dropped);
         one_chunk

@@ -144,18 +144,20 @@ impl<'e> GenericPart<'e> {
     /// Plan every file of `loaded`. Refused (`UNHANDLED:`) when one can neither stay nor move.
     /// `external_refs`: the files the rest of the mod names. BINs that define a custom shader of
     /// `shader_keys` keep their stock slot (`Placement::AtStockSlot`), so that the assignment names the
-    /// shader's new place in them.
+    /// shader's new place in them. `lossless`: see `ModDescriptor::lossless`.
     pub(crate) fn new(
         loaded: &'e LoadedMod,
         external_refs: HashSet<u64>,
         shader_keys: HashSet<String>,
+        lossless: bool,
         index: &'e GameIndex,
         live: &'e LiveEnv<'e>,
         catalog: &Catalog,
     ) -> Result<GenericPart<'e>> {
         let env = PlanEnv::new(index, &live.locale, live.not_stock.clone())
             .with_external_refs(external_refs)
-            .with_shader_keys(shader_keys);
+            .with_shader_keys(shader_keys)
+            .with_lossless(lossless);
         let plan = plan_generic(&inputs_of(loaded), &env, catalog)?;
         if let Some(e) = plan.unhandled_error() {
             bail!(SizeRefusal(e));
@@ -299,6 +301,10 @@ impl<'e> GenericPart<'e> {
 }
 
 impl PartPlanner for GenericPart<'_> {
+    fn quality_matters(&self) -> bool {
+        self.plan.quality_matters
+    }
+
     fn plan<'p>(&'p self, view: &PoolView<'p>) -> Result<PlannedPart<'p>> {
         let plan = &self.plan;
         let asg = if plan.needs_container() { Some(self.assign(view)?) } else { None };

@@ -4,10 +4,9 @@ use super::messages::LEAGUE_RUNS;
 use super::preview::extract_mod_preview;
 use super::state::SharedApp;
 use crate::apply::state::is_league_running;
-use crate::formats::mod_reader::{load_mod, LoadedMod};
+use crate::formats::mod_reader::load_mod;
 use crate::game::index::GameIndex;
-use crate::planning::asset::detect_skin_bins;
-use crate::planning::classify::{category, classify_mod, ModParts, PartKind, CATEGORIES};
+use crate::planning::classify::{category, parts_to_show, CATEGORIES};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -95,22 +94,6 @@ fn sanitize_id(raw: &str) -> String {
     }
 }
 
-/// Parts of a mod for display purposes. Never fails: without an install index a `game_data.yaml`
-/// part cannot be routed, so only the skin parts (if any) are listed.
-fn display_parts(loaded: &LoadedMod, index: Option<&GameIndex>) -> ModParts {
-    classify_mod(loaded, index, &[]).unwrap_or_else(|_| {
-        let skin_bins = detect_skin_bins(loaded);
-        let mut parts = Vec::new();
-        for b in &skin_bins {
-            let p = PartKind::Skin { champion: b.champion.clone() };
-            if !parts.contains(&p) {
-                parts.push(p);
-            }
-        }
-        ModParts { parts, skin_bins, modules: Vec::new() }
-    })
-}
-
 /// Copy the mod file at `path` into the library, turned off.
 pub(super) fn import_mod(app: &SharedApp, path: &Path) -> Result<Imported> {
     add_mod(app, path, true, false)
@@ -133,7 +116,7 @@ pub(super) fn add_mod(app: &SharedApp, path: &Path, copy: bool, enabled: bool) -
     let loaded = load_mod(path).with_context(|| format!("failed to parse {}", path.display()))?;
     let game_dir = app.settings.lock().unwrap().game_dir.clone();
     let index = GameIndex::build(Path::new(&game_dir)).ok();
-    let parts = display_parts(&loaded, index.as_ref());
+    let parts = parts_to_show(&loaded, index.as_ref());
     let champion = parts.champions().first().map(|c| c.to_string());
     let category = category(&loaded, &parts, index.as_ref()).to_string();
 

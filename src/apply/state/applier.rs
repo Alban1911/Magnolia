@@ -222,6 +222,7 @@ impl<'a> Applier<'a> {
             applier: APPLIER_VERSION,
             skin_id: 0,
             reduction: open.desc.reduction,
+            lossless: open.desc.lossless,
             locale: self.locale.clone(),
             content: open.content.clone(),
             spare_used: open.spare_used.clone(),

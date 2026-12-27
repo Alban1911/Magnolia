@@ -46,7 +46,7 @@ pub fn known_category(key: &str) -> &'static str {
 pub fn category(loaded: &LoadedMod, parts: &ModParts, index: Option<&GameIndex>) -> &'static str {
     let path = |e: &ModEntry| e.path_hint.as_deref().unwrap_or_default().to_ascii_lowercase();
     let only = |test: &dyn Fn(&ModEntry) -> bool| {
-        !loaded.entries.is_empty() && parts.modules.is_empty() && loaded.entries.iter().all(test)
+        !loaded.entries.is_empty() && loaded.game_data_yaml.is_none() && loaded.entries.iter().all(test)
     };
     if loaded.meta.name.to_ascii_lowercase().contains("vfx") {
         return "vfx";

@@ -103,6 +103,7 @@ impl Sync<'_> {
             mod_path: PathBuf::from(&m.mod_path),
             // They need no less room than each of them.
             reduction: parts.iter().map(|w| w.c.reduction).max().unwrap_or(0),
+            lossless: !self.settings.allow_reduced_textures,
             without,
             under: under.iter().map(|m| PathBuf::from(&m.mod_path)).collect(),
         };

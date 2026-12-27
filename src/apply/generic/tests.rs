@@ -73,7 +73,7 @@ fn two_containers_when_no_single_one_takes_the_plan() {
     root_bin.dependencies.push(bin.as_bytes().to_vec());
     let root_bytes = root_bin.to_bytes();
     let m = ui_mod(vec![(tex, big), (bin, new_bin), ("data/ux/root.bin", root_bytes)]);
-    let part = GenericPart::new(&m, HashSet::new(), HashSet::new(), &gi, &env.live, &cat).unwrap();
+    let part = GenericPart::new(&m, HashSet::new(), HashSet::new(), false, &gi, &env.live, &cat).unwrap();
     assert!(part.plan.unplaceable.is_empty(), "{:?}", part.plan.unplaceable);
     // One container cannot take it, whichever; the solver mounts both.
     assert!(is_size_refusal(&view_where(&part, &env, |v| v.conts.len() == 1).err().unwrap()));
@@ -95,14 +95,14 @@ fn two_containers_when_no_single_one_takes_the_plan() {
     assert!(catalog_union_failure(&part.plan, &cat).is_none());
     // A file larger than every slot of every container: refused for size at once, with the sizes.
     let m = ui_mod(vec![(tex, noise(b"DDS ", 400_000, 8))]);
-    let e = GenericPart::new(&m, HashSet::new(), HashSet::new(), &gi, &env.live, &cat).err().unwrap();
+    let e = GenericPart::new(&m, HashSet::new(), HashSet::new(), false, &gi, &env.live, &cat).err().unwrap();
     assert!(is_size_refusal(&e), "{e:#}");
     assert!(e.to_string().contains("big.dds is 0.4 MB (0.4 MB compressed), the largest slot takes 0.2 MB"), "{e:#}");
     // One that only its compressed size keeps out of every slot: refused by the assignment itself.
     let cat = Catalog { wads: vec![cat.wads[1].clone()], ..cat.clone() };
     let env = StackEnv::new(&gi, &cat, "fr_FR");
     let m = ui_mod(vec![(tex, noise(b"DDS ", 38_000, 8))]);
-    let part = GenericPart::new(&m, HashSet::new(), HashSet::new(), &gi, &env.live, &cat).unwrap();
+    let part = GenericPart::new(&m, HashSet::new(), HashSet::new(), false, &gi, &env.live, &cat).unwrap();
     assert!(catalog_union_failure(&part.plan, &cat).is_some());
     let e = part.plan(&env.union_view(None)).err().unwrap();
     assert!(is_size_refusal(&e) && e.to_string().contains("not even every slot of every catalog container"), "{e:#}");
@@ -145,7 +145,7 @@ fn equal_slots_are_filled_the_same_way_when_planned_again() {
     let env = StackEnv::new(&gi, &cat, "fr_FR");
     let datas: Vec<Vec<u8>> = (0..5).map(|i| noise(b"DDS ", 30_000, 50 + 2 * i)).collect();
     let m = ui_mod(names.iter().map(String::as_str).zip(datas).collect());
-    let part = GenericPart::new(&m, HashSet::new(), HashSet::new(), &gi, &env.live, &cat).unwrap();
+    let part = GenericPart::new(&m, HashSet::new(), HashSet::new(), false, &gi, &env.live, &cat).unwrap();
     // Seven free slots in two containers, the mounts in the other order than their names; some are
     // reserved for the part, as the solver does, and are not enough.
     let conts = || {

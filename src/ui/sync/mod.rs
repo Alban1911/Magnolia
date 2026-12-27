@@ -277,6 +277,7 @@ impl Sync<'_> {
                 r.is_current(&self.settings.locale, &w.c.descriptor().content_id())
                     && r.without == w.c.without
                     && r.under == w.c.under
+                    && (r.lossless == w.c.lossless || !w.c.quality_matters)
             })
         };
         let (stay, add): (Vec<&Want>, Vec<&Want>) = stack.iter().partition(|w| record(w).is_some());

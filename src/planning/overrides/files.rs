@@ -108,13 +108,15 @@ pub struct OverridePlan<'a> {
     /// `(label, why it cannot stay in its own slot)` of the files whose path exists in the install:
     /// the game keeps the original.
     pub unreferenced: Vec<(String, String)>,
-    /// `(label, why)` of the textures of a pack too large for the containers
-    /// ([`PlanEnv::allow_resize`](super::PlanEnv::allow_resize)) that are not installed: each has a
-    /// count in [`OverridePlan::warnings`].
+    /// `(label, why)` of the textures that are not installed though the game has a place for them: another
+    /// one is there, or they do not fit it. Each has a count in [`OverridePlan::warnings`].
     pub kept_stock: Vec<(String, String)>,
     /// `(label, why)` of the mod files whose WAD does not have their path and that only BINs which
     /// never load them from there name (other champions' or maps' BINs, with their own copy).
     pub not_loaded: Vec<(String, String)>,
+    /// Whether some textures can only be installed at a lower quality, which is the user's choice
+    /// ([`PlanEnv::lossless`](super::PlanEnv::lossless)).
+    pub quality_matters: bool,
     /// Non-fatal notes for the user.
     pub warnings: Vec<String>,
 }

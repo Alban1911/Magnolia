@@ -8,19 +8,33 @@
 //! The values with an old type get the one the installed game has, as its own BINs show it
 //! ([`GameIndex::champion_types`], and the BINs the mod replaces). A property those do not have stays as it is,
 //! and so does a value that cannot be converted: the game skips them, as it did before.
+//!
+//! A few properties named a file by a 4-byte hash of its path, which says nothing by itself: mostly the texture
+//! an effect swaps for another one in the colour-blind mode (`VfxAssetRemap`). That texture is one of the same
+//! effect, so its path is there. Tools that move the files of a mod into a folder of their own write the new
+//! path there but cannot see the hash, so the path without one of its folders counts too.
 
+use crate::files::norm_path;
 use crate::formats::gamedata::{ClassSchema, Shape};
 use crate::formats::mod_reader::LoadedMod;
 use crate::formats::propbin::*;
 use crate::formats::wad::path_hash;
 use crate::game::index::{types_in, GameIndex};
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use xxhash_rust::xxh3::xxh3_64;
 
+/// The class of a swap of one asset of an effect for another.
+const SWAP: &str = "VfxAssetRemap";
+
 /// Give the values in the BINs of `loaded` the types the game has for them: how many got another one, and how
-/// many should have.
-pub(super) fn update_types(loaded: &mut LoadedMod, index: &GameIndex) -> (usize, usize) {
+/// many should have. `former`: earlier names of files, by their path in the BINs.
+pub(super) fn update_types(
+    loaded: &mut LoadedMod,
+    index: &GameIndex,
+    former: &HashMap<String, Vec<String>>,
+) -> (usize, usize) {
     let bins: Vec<usize> = (0..loaded.entries.len()).filter(|&i| is_prop_like(&loaded.entries[i].data)).collect();
     if bins.is_empty() {
         return (0, 0);
@@ -33,6 +47,8 @@ pub(super) fn update_types(loaded: &mut LoadedMod, index: &GameIndex) -> (usize,
             replaced.into_par_iter().filter_map(|h| index.read_hash(index.owners_of(h).first()?, h).ok()?),
         ),
         has_file: &|h| files.contains(&h) || !index.owners_of(h).is_empty(),
+        former,
+        swap: fnv1a_32(SWAP),
     };
     let looked_at: Vec<(usize, Old, Option<Vec<u8>>)> = bins
         .into_par_iter()
@@ -73,6 +89,15 @@ struct Game<'a> {
     replaced: ClassSchema,
     /// Whether a file is in the mod or in the game.
     has_file: &'a (dyn Fn(u64) -> bool + Sync),
+    former: &'a HashMap<String, Vec<String>>,
+    /// Class hash of [`SWAP`].
+    swap: u32,
+}
+
+/// The paths an object names, for the values that name one of them by a 4-byte hash.
+struct Paths<'a> {
+    object: &'a [u8],
+    by_hash: OnceCell<HashMap<u32, String>>,
 }
 
 impl Game<'_> {
@@ -82,7 +107,8 @@ impl Game<'_> {
         let mut old = Old::default();
         for (class, blob) in bin.classes.iter().zip(&mut bin.objects) {
             let Ok(mut object) = decode_object(*class, blob) else { continue };
-            let of_object = self.update_fields(*class, &mut object.fields);
+            let paths = Paths { object: blob, by_hash: OnceCell::new() };
+            let of_object = self.update_fields(*class, &mut object.fields, &paths);
             if of_object.updated > 0 {
                 *blob = encode_object(&object).ok()?;
             }
@@ -91,33 +117,66 @@ impl Game<'_> {
         Some((old, (old.updated > 0).then(|| bin.to_bytes())))
     }
 
-    fn update_fields(&self, class: u32, fields: &mut [BinField]) -> Old {
+    fn update_fields(&self, class: u32, fields: &mut [BinField], paths: &Paths) -> Old {
         let mut old = Old::default();
         for BinField { name, value } in fields {
             let shape = self.replaced.shape(class, *name).or_else(|| self.champions.shape(class, *name));
             if let Some(shape) = shape.filter(|s| !s.is_of(value)) {
-                match self.converted(value, shape) {
+                let is_dead_swap = class == self.swap && matches!(value, BinValue::Hash(_));
+                match self.converted(value, shape).or_else(|| self.named_by_hash(value, shape, paths)) {
                     Some(new) => {
                         *value = new;
                         old.updated += 1;
                     }
+                    // Its effect does not have what it swaps: it never did anything.
+                    None if is_dead_swap => {}
                     None => old.left += 1,
                 }
             }
-            self.update_inside(value, &mut old);
+            self.update_inside(value, &mut old, paths);
         }
         old
     }
 
     /// [`Game::update_fields`] for the structs `value` holds.
-    fn update_inside(&self, value: &mut BinValue, old: &mut Old) {
+    fn update_inside(&self, value: &mut BinValue, old: &mut Old, paths: &Paths) {
         match value {
-            BinValue::Struct(_, Some(s)) => *old += self.update_fields(s.class_hash, &mut s.fields),
-            BinValue::List(_, _, items) => items.iter_mut().for_each(|v| self.update_inside(v, old)),
-            BinValue::Option(_, Some(v)) => self.update_inside(v, old),
-            BinValue::Map(_, _, pairs) => pairs.iter_mut().for_each(|(_, v)| self.update_inside(v, old)),
+            BinValue::Struct(_, Some(s)) => *old += self.update_fields(s.class_hash, &mut s.fields, paths),
+            BinValue::List(_, _, items) => items.iter_mut().for_each(|v| self.update_inside(v, old, paths)),
+            BinValue::Option(_, Some(v)) => self.update_inside(v, old, paths),
+            BinValue::Map(_, _, pairs) => pairs.iter_mut().for_each(|(_, v)| self.update_inside(v, old, paths)),
             _ => {}
         }
+    }
+
+    /// The file a 4-byte hash names, when it is one of `paths` and the game wants a file there.
+    fn named_by_hash(&self, value: &BinValue, to: &Shape, paths: &Paths) -> Option<BinValue> {
+        let hash = value.object_ref().filter(|_| to.kind == KIND_FILE && matches!(value, BinValue::Hash(_)))?;
+        let by_hash = paths.by_hash.get_or_init(|| self.old_hashes(paths.object));
+        let file = self.file(by_hash.get(&hash)?);
+        Some(BinValue::Fixed(KIND_FILE, file.to_le_bytes().to_vec()))
+    }
+
+    /// The paths in `object` by the 4-byte hash of every name they may have had.
+    fn old_hashes(&self, object: &[u8]) -> HashMap<u32, String> {
+        let mut out: HashMap<u32, String> = HashMap::new();
+        let mut in_folder: Vec<(u32, String)> = Vec::new();
+        for path in path_strings(object) {
+            let path = norm_path(path);
+            let former = self.former.get(&path).into_iter().flatten();
+            for name in former.chain([&path]).flat_map(|name| texture_path_variants(name)) {
+                out.entry(fnv1a_32(&name)).or_insert_with(|| path.clone());
+                let folders: Vec<&str> = name.split('/').collect();
+                in_folder.extend((0..folders.len() - 1).map(|skipped| {
+                    let left = [&folders[..skipped], &folders[skipped + 1..]].concat().join("/");
+                    (fnv1a_32(&left), path.clone())
+                }));
+            }
+        }
+        for (hash, path) in in_folder {
+            out.entry(hash).or_insert(path);
+        }
+        out
     }
 
     /// `value` as the type `to`, whole or not at all.

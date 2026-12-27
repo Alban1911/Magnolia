@@ -90,6 +90,7 @@ fn library_mods(state_dir: &Path, ids: &[String], reduction: u8) -> Result<Vec<M
                 reduction,
                 without: Vec::new(),
                 under: Vec::new(),
+                lossless: false,
             })
         })
         .collect()

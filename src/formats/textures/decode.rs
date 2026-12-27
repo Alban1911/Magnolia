@@ -164,3 +164,9 @@ pub(super) fn decode_top_level(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
         bail!("unsupported texture header (expected TEX\\0 or DDS )");
     }
 }
+
+/// Whether two textures show the same picture at full size, whatever file they come in.
+pub fn same_picture(a: &[u8], b: &[u8]) -> bool {
+    let picture = |data| decode_top_level(data).ok();
+    a == b || picture(a).is_some_and(|a| picture(b) == Some(a))
+}

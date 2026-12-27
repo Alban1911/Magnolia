@@ -54,6 +54,11 @@ pub(crate) trait PartPlanner: Send + Sync {
         None
     }
 
+    /// Whether some of its textures can only be installed at a lower quality (`ModDescriptor::lossless`).
+    fn quality_matters(&self) -> bool {
+        false
+    }
+
     /// Plan the part in the slots of `view`. The same view always gives the same plan. Refused for
     /// size (`SizeRefusal`) when some file has no slot.
     fn plan<'p>(&'p self, view: &PoolView<'p>) -> Result<PlannedPart<'p>>;

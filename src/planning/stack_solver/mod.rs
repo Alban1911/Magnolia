@@ -52,6 +52,9 @@ pub struct ModDescriptor {
     pub mod_path: PathBuf,
     /// Quality-reduction step the mod's files are prepared with (`planning::prepare`; 0 = none).
     pub reduction: u8,
+    /// The user wants no texture of lower quality: `reduction` is 0, and textures that only fit re-encoded are
+    /// left out ([`PlanEnv::lossless`](crate::planning::overrides::PlanEnv::lossless)).
+    pub lossless: bool,
     /// Files of the mod (path hashes, sorted) it goes without: another mod of the stack brings its own
     /// ([`StockLock::loose`]).
     pub without: Vec<u64>,
@@ -130,6 +133,12 @@ pub struct ModConditions {
     /// Quality-reduction step the mod's files are prepared with (`planning::prepare`; 0 = none).
     #[serde(default)]
     pub reduction: u8,
+    /// See [`ModDescriptor::lossless`].
+    #[serde(default)]
+    pub lossless: bool,
+    /// Whether `lossless` makes a difference for this mod, whatever its value.
+    #[serde(default)]
+    pub quality_matters: bool,
     /// See [`ModDescriptor::without`].
     #[serde(default)]
     pub without: Vec<u64>,
@@ -162,6 +171,7 @@ impl ModConditions {
             name: self.mod_name.clone(),
             mod_path: self.mod_path.clone(),
             reduction: self.reduction,
+            lossless: self.lossless,
             without: self.without.clone(),
             under: self.under.clone(),
         }

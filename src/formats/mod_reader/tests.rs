@@ -415,3 +415,161 @@ fn fuzz_archive_parsers_never_panic() {
     }
     let _ = std::fs::remove_file(&path);
 }
+
+/// Build a minimal valid v1 `.modpkg` containing `_meta_/info.msgpack` with `info_bytes`.
+fn build_modpkg_with_info(info_bytes: &[u8]) -> Vec<u8> {
+    let mut out = b"_modpkg_".to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes()); // version
+    out.extend_from_slice(&0u32.to_le_bytes()); // signature_len
+    out.extend_from_slice(&1u32.to_le_bytes()); // chunk_count
+    out.extend_from_slice(&1u32.to_le_bytes()); // layer_count
+    out.extend_from_slice(&4u32.to_le_bytes());
+    out.extend_from_slice(b"base");
+    out.extend_from_slice(&0u32.to_le_bytes()); // priority
+    out.extend_from_slice(&1u32.to_le_bytes()); // path_count
+    out.extend_from_slice(b"_meta_/info.msgpack\0");
+    out.extend_from_slice(&0u32.to_le_bytes()); // wad_count
+    while !out.len().is_multiple_of(8) {
+        out.push(0);
+    }
+    let data_offset = (out.len() + 61) as u64;
+    let ck = xxhash_rust::xxh3::xxh3_64(info_bytes);
+    out.extend_from_slice(&xxh64(b"_meta_/info.msgpack", 0).to_le_bytes());
+    out.extend_from_slice(&data_offset.to_le_bytes());
+    out.push(0); // uncompressed
+    out.extend_from_slice(&(info_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(info_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&ck.to_le_bytes());
+    out.extend_from_slice(&ck.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // path_index
+    out.extend_from_slice(&u32::MAX.to_le_bytes()); // layer_index = NONE
+    out.extend_from_slice(&u32::MAX.to_le_bytes()); // wad_index = NONE
+    out.extend_from_slice(info_bytes);
+    out
+}
+
+fn mp_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    if b.len() < 32 {
+        out.push(0xa0 | b.len() as u8);
+    } else {
+        out.push(0xd9);
+        out.push(b.len() as u8);
+    }
+    out.extend_from_slice(b);
+}
+
+/// `.modpkg` stores compiled LTK game data declarations inside `_meta_/info.msgpack` under the
+/// base layer's `game_data` key (preserving floats, ints, bools, nulls, arrays, and maps).
+#[test]
+fn modpkg_reads_embedded_game_data_from_info_msgpack() {
+    let mut mp = Vec::new();
+    mp.push(0x84); // root map (4 keys)
+    mp_str(&mut mp, "display_name");
+    mp_str(&mut mp, "Old Rengar");
+    mp_str(&mut mp, "version");
+    mp_str(&mut mp, "1.3.6");
+    mp_str(&mut mp, "authors");
+    mp.push(0x91); // array(1)
+    mp.push(0x81); // map(1)
+    mp_str(&mut mp, "name");
+    mp_str(&mut mp, "Backstab");
+    mp_str(&mut mp, "layers");
+    mp.push(0x91); // array(1)
+    mp.push(0x82); // map(2): name, game_data
+    mp_str(&mut mp, "name");
+    mp_str(&mut mp, "base");
+    mp_str(&mut mp, "game_data");
+    mp.push(0x82); // map(2): version, modules
+    mp_str(&mut mp, "version");
+    mp.push(0x01); // positive fixint 1
+    mp_str(&mut mp, "modules");
+    mp.push(0x91); // array(1)
+    mp.push(0x81); // map(1): entries
+    mp_str(&mut mp, "entries");
+    mp.push(0x81); // map(1): entry name -> body
+    mp_str(&mut mp, "Characters/Foo/Spells/Q");
+    mp.push(0x85); // map(5): float, neg int, bool, null, array
+    mp_str(&mut mp, "mCastTime");
+    mp.push(0xcb);
+    mp.extend_from_slice(&0.25f64.to_be_bytes());
+    mp_str(&mut mp, "mOffset");
+    mp.push(0xfd); // negative fixint -3
+    mp_str(&mut mp, "mEnabled");
+    mp.push(0xc3); // true
+    mp_str(&mut mp, "mNull");
+    mp.push(0xc0); // nil
+    mp_str(&mut mp, "mArr");
+    mp.push(0x92); // array(2)
+    mp.push(0xcc);
+    mp.push(200); // uint8 200
+    mp.push(0xd1);
+    mp.extend_from_slice(&(-500i16).to_be_bytes());
+
+    let p = temp_file("with_gd.modpkg", &build_modpkg_with_info(&mp));
+    let m = load_mod(&p);
+    let _ = std::fs::remove_file(&p);
+    let m = m.unwrap();
+    assert_eq!(
+        (m.meta.name.as_str(), m.meta.version.as_str(), m.meta.author.as_str()),
+        ("Old Rengar", "1.3.6", "Backstab")
+    );
+    let yaml = m.game_data_yaml.as_deref().expect("embedded game_data extracted");
+    let parsed = crate::formats::gamedata::parse_game_data_document(yaml).unwrap();
+    let [crate::formats::gamedata::ParsedGameDataModule::Entries(entries)] = parsed.as_slice() else {
+        panic!("unexpected parsed modules: {parsed:?}");
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].0, "Characters/Foo/Spells/Q");
+    let body = entries[0].1.as_mapping().unwrap();
+    assert_eq!(body.get("mCastTime").and_then(|v| v.as_f64()), Some(0.25));
+    assert_eq!(body.get("mOffset").and_then(|v| v.as_i64()), Some(-3));
+    assert_eq!(body.get("mEnabled").and_then(|v| v.as_bool()), Some(true));
+    assert!(body.get("mNull").is_some_and(|v| v.is_null()));
+    let arr = body.get("mArr").and_then(|v| v.as_sequence()).unwrap();
+    assert_eq!((arr[0].as_u64(), arr[1].as_i64()), (Some(200), Some(-500)));
+
+    // Empty modules list or null game_data yields None.
+    let mut empty_mp = Vec::new();
+    empty_mp.push(0x81);
+    mp_str(&mut empty_mp, "layers");
+    empty_mp.push(0x91);
+    empty_mp.push(0x82);
+    mp_str(&mut empty_mp, "name");
+    mp_str(&mut empty_mp, "base");
+    mp_str(&mut empty_mp, "game_data");
+    empty_mp.push(0x82);
+    mp_str(&mut empty_mp, "version");
+    empty_mp.push(0x01);
+    mp_str(&mut empty_mp, "modules");
+    empty_mp.push(0x90); // empty array
+    let p = temp_file("empty_gd.modpkg", &build_modpkg_with_info(&empty_mp));
+    let m = load_mod(&p);
+    let _ = std::fs::remove_file(&p);
+    assert!(m.unwrap().game_data_yaml.is_none());
+}
+
+/// The metadata of a `.modpkg` may hold its `game_data`: when it cannot be read, the mod is refused rather than
+/// installed without. Empty metadata, or some that is no map, just says nothing.
+#[test]
+fn a_modpkg_with_damaged_metadata_is_refused() {
+    let mut info = vec![0x81];
+    mp_str(&mut info, "name");
+    mp_str(&mut info, "Some mod");
+    let load = |name: &str, bytes: &[u8]| {
+        let p = temp_file(name, bytes);
+        let m = load_mod(&p);
+        let _ = std::fs::remove_file(&p);
+        m
+    };
+    assert_eq!(load("info_ok.modpkg", &build_modpkg_with_info(&info)).unwrap().meta.name, "Some mod");
+    for fine in [&[][..], &[0xc0]] {
+        assert!(load("info_empty.modpkg", &build_modpkg_with_info(fine)).unwrap().game_data_yaml.is_none());
+    }
+    let cut = load("info_cut.modpkg", &build_modpkg_with_info(&info[..info.len() - 3])).unwrap_err();
+    let cut = format!("{cut:#}");
+    assert!(cut.contains("_meta_/info.msgpack") && cut.contains("damaged"), "{cut}");
+    let mut changed = build_modpkg_with_info(&info);
+    *changed.last_mut().unwrap() ^= 1;
+    assert!(load("info_changed.modpkg", &changed).is_err(), "the checksum does not match");
+}

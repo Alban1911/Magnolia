@@ -28,6 +28,7 @@ use std::sync::{Arc, OnceLock};
 
 mod ahead;
 mod install;
+mod objects;
 mod owners;
 mod reader;
 mod ref_cache;
@@ -76,6 +77,7 @@ pub struct GameIndex {
     subchunks: Vec<OnceLock<SubChunks>>,
     owners: OnceLock<owners::HashOwners>,
     refs: Vec<OnceLock<refs::WadRefs>>,
+    objects: Vec<OnceLock<objects::WadObjects>>,
     shared_chunks: Vec<OnceLock<SharedChunks>>,
     /// Original stored bytes of stock chunks another mod overwrote: `(WAD id, chunk offset) ->
     /// raw chunk` (see [`GameIndex::with_original_chunks`]).
@@ -134,6 +136,7 @@ impl GameIndex {
             subchunks: (0..n).map(|_| OnceLock::new()).collect(),
             owners: OnceLock::new(),
             refs: (0..n).map(|_| OnceLock::new()).collect(),
+            objects: (0..n).map(|_| OnceLock::new()).collect(),
             shared_chunks: (0..n).map(|_| OnceLock::new()).collect(),
             originals: HashMap::new(),
             moved: HashMap::new(),

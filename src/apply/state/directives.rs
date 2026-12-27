@@ -71,7 +71,7 @@ impl ModDirectives {
 /// Version of what is written for given directives, part of every [`AppliedRecord`]: a mod applied
 /// by another version is applied again at the next sync. Bump it when the files written for the same
 /// mod and directives change.
-pub(super) const APPLIER_VERSION: u32 = 10;
+pub(super) const APPLIER_VERSION: u32 = 11;
 
 /// How one mod was applied, recorded per mod in the state. The GUI re-applies a mod only when the
 /// record is not current any more ([`AppliedRecord::is_current`]).
@@ -92,6 +92,9 @@ pub(crate) struct AppliedRecord {
     /// Quality-reduction step it was applied with (`ModDescriptor::reduction`).
     #[serde(default)]
     pub reduction: u8,
+    /// `ModDescriptor::lossless` when it was applied.
+    #[serde(default)]
+    pub lossless: bool,
     /// Spare slots and shaders the mod writes or uses itself (`ModConditions::spare_used`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spare_used: Vec<u64>,

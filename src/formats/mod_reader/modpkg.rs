@@ -197,14 +197,17 @@ pub(super) fn load_modpkg(path: &Path, archive_size: u64) -> Result<LoadedMod> {
     let package = Package::parse(&bytes)?;
     let mut budget = SizeBudget::default();
 
-    // Name and picture are not worth refusing a mod for.
+    // A missing name or picture is not worth refusing a mod for. Metadata that cannot be read is: it may hold
+    // the mod's `game_data`, which would be missing without a word.
     let mut meta = ModMetadata::unnamed("modpkg", path);
     let mut thumbnail: Option<(String, Vec<u8>)> = None;
+    let mut game_data_yaml: Option<String> = None;
     for chunk in package.chunks.iter().filter(|c| c.layer_index == NONE && c.wad_index == NONE) {
         let p = lower_path(package.path(chunk));
         if p == "_meta_/info.msgpack" || p == "_meta_/metadata.msgpack" {
-            if let Ok(raw) = package.read(chunk, &mut budget) {
-                read_info(&raw, &mut meta);
+            let raw = package.read(chunk, &mut budget)?;
+            if let Some(gd) = read_info(&raw, &mut meta).with_context(|| package.what(chunk))? {
+                game_data_yaml = Some(gd);
             }
         } else if let Some(ext) = image_ext(&p).filter(|_| thumbnail.is_none() && p.starts_with("_meta_/")) {
             if let Ok(image) = package.read(chunk, &mut budget) {
@@ -214,7 +217,6 @@ pub(super) fn load_modpkg(path: &Path, archive_size: u64) -> Result<LoadedMod> {
     }
 
     let mut files: Vec<(&Chunk, (String, u64, Option<String>))> = Vec::new();
-    let mut game_data_yaml: Option<String> = None;
     let mut ignored_files: Vec<String> = Vec::new();
     for chunk in package.chunks.iter().filter(|c| c.layer_index == package.base_layer) {
         let path = package.path(chunk);
@@ -245,15 +247,14 @@ pub(super) fn load_modpkg(path: &Path, archive_size: u64) -> Result<LoadedMod> {
     Ok(LoadedMod { archive_size, meta, entries: entries.list, game_data_yaml, thumbnail, ignored_files })
 }
 
-/// The mod's name, version and authors from the metadata chunk.
-fn read_info(raw: &[u8], meta: &mut ModMetadata) {
-    let Some(Value::Map(root)) = msgpack::read(raw) else {
-        return;
-    };
-    let text = |v: Option<&Value>| match v {
-        Some(Value::Str(s)) => Some(s.trim().to_string()),
-        _ => None,
-    };
+/// The mod's name, version and authors from the metadata chunk, plus the base layer's compiled
+/// `game_data` document (when present and non-empty), serialized as YAML.
+fn read_info(raw: &[u8], meta: &mut ModMetadata) -> Result<Option<String>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let root = msgpack::read(raw).context("the information about the mod is damaged")?;
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(|s| s.trim().to_string());
     if let Some(name) = text(root.get("display_name").or_else(|| root.get("name"))).filter(|s| !s.is_empty()) {
         meta.name = name;
     }
@@ -264,7 +265,7 @@ fn read_info(raw: &[u8], meta: &mut ModMetadata) {
         let names: Vec<String> = authors
             .iter()
             .filter_map(|a| match a {
-                Value::Map(m) => text(m.get("name")),
+                Value::Map(_) => text(a.get("name")),
                 _ => text(Some(a)),
             })
             .filter(|s| !s.is_empty())
@@ -273,4 +274,23 @@ fn read_info(raw: &[u8], meta: &mut ModMetadata) {
             meta.author = names.join(", ");
         }
     }
+    let base_gd = match root.get("layers") {
+        Some(Value::Array(layers)) => layers
+            .iter()
+            .find(|l| l.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("base")))
+            .and_then(|l| l.get("game_data")),
+        Some(Value::Map(layers)) => layers
+            .iter()
+            .find(|(k, _)| k.as_str().is_some_and(|n| n.eq_ignore_ascii_case("base")))
+            .and_then(|(_, l)| l.get("game_data")),
+        _ => None,
+    };
+    let Some(gd) = base_gd.filter(|v| !matches!(v, Value::Null)) else {
+        return Ok(None);
+    };
+    if matches!(gd.get("modules"), Some(Value::Array(mods)) if mods.is_empty()) {
+        return Ok(None);
+    }
+    let gd = gd.to_yaml().context("its game_data holds a value of an unknown kind")?;
+    Ok(Some(serde_yaml::to_string(&gd).context("its game_data cannot be read")?))
 }

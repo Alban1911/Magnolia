@@ -1,6 +1,6 @@
 use super::dds::*;
 use super::decode::{decode_dxt1, decode_dxt5, decode_top_level};
-use super::encode::{encode_colour, encode_dxt5_alpha};
+use super::encode::{encode_colour, encode_colour_fast, encode_dxt5_alpha};
 use super::opaque::{dxt5_block_opaque, dxt5_to_dxt1_block};
 use super::*;
 
@@ -851,4 +851,119 @@ fn the_detail_lost_by_halving_is_that_of_single_pixels() {
     let mut bc7 = tex(64, 64, TEX_FMT_BC7, 0, false, 0);
     bc7.resize(12 + chain(64, 64, TEX_FMT_BC7, false), 0);
     assert_eq!(detail_lost_by_halving(&bc7), None);
+}
+
+/// Before halving a DXT texture's resolution to meet a compressed slot budget, `downscale_for_slot`
+/// tries gentle full-resolution block simplification so icons stay sharp at stock dimensions.
+#[test]
+fn downscale_for_slot_simplifies_full_res_dxt_before_halving() {
+    // High-detail 64x64 opaque DXT5 (with mips) over a 64x64 DXT1 stock texture without mips.
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64usize {
+        for x in 0..64usize {
+            let n = pseudo(y * 64 + x);
+            rgba.extend_from_slice(&[
+                ((x * 4 + (n & 31) as usize) & 255) as u8,
+                ((y * 4 + ((n >> 8) & 31) as usize) & 255) as u8,
+                (((x ^ y) * 4 + ((n >> 16) & 31) as usize) & 255) as u8,
+                255,
+            ]);
+        }
+    }
+    let mut blocks = Vec::with_capacity(256 * 16);
+    for by in 0..16 {
+        for bx in 0..16 {
+            let mut blk = [[0u8; 4]; 16];
+            for py in 0..4 {
+                for px in 0..4 {
+                    let i = ((by * 4 + py) * 64 + (bx * 4 + px)) * 4;
+                    blk[py * 4 + px] = [rgba[i], rgba[i + 1], rgba[i + 2], 255];
+                }
+            }
+            blocks.extend_from_slice(&encode_dxt5_alpha(&blk));
+            blocks.extend_from_slice(&encode_colour(&blk, false));
+        }
+    }
+    let mod_dds = dds_with(64, 64, TEX_FMT_DXT5, false, &blocks);
+    let stock = stock_dds(64, 64, TEX_FMT_DXT1);
+
+    // Measure the raw full-res DXT1 zstd size, then demand a tighter budget that only simplified
+    // full-res blocks can meet.
+    let raw_full = downscale_for_slot(&mod_dds, &stock, Some).unwrap();
+    let raw_zstd = zstd::bulk::compress(&raw_full, 19).unwrap().len();
+    let tight_budget = raw_zstd * 72 / 100;
+    let out = downscale_for_slot(&mod_dds, &stock, |cand| {
+        let c = zstd::bulk::compress(&cand, 19).ok()?;
+        (c.len() <= tight_budget).then_some(cand)
+    })
+    .expect("fits via full-res simplification");
+    assert_eq!(texture_size(&out), Some((64, 64)), "kept full 64x64 resolution instead of halving");
+    assert!(zstd::bulk::compress(&out, 19).unwrap().len() <= tight_budget);
+    assert!(tex_or_dds_to_png(&out).is_ok());
+}
+
+/// A DXT5 texture of 4 x 4 blocks, each `px`.
+fn dxt5_of(px: [[u8; 4]; 16]) -> Vec<u8> {
+    let mut t = tex(16, 16, TEX_FMT_DXT5, 0, false, 0);
+    for _ in 0..16 {
+        t.extend_from_slice(&encode_dxt5_alpha(&px));
+        t.extend_from_slice(&encode_colour_fast(&px));
+    }
+    t
+}
+
+/// The first 4 x 4 pixels (BGRA) of what [`downscale_for_slot`] tries at the size of `data`, before it halves.
+fn full_size_tries(data: &[u8]) -> Vec<[[u8; 4]; 16]> {
+    let mut tries = Vec::new();
+    downscale_for_slot(data, data, |cand| {
+        if texture_size(&cand) == Some((16, 16)) {
+            let (_, _, bgra) = decode_top_level(&cand).unwrap();
+            tries.push(std::array::from_fn(|i| {
+                let at = (i / 4 * 16 + i % 4) * 4;
+                bgra[at..at + 4].try_into().unwrap()
+            }));
+        }
+        None::<()>
+    });
+    tries
+}
+
+/// The edge of an icon stays an edge in the simplified forms: clear and opaque pixels never meet halfway.
+#[test]
+fn simplified_textures_keep_their_transparent_edges() {
+    let block = |alpha: [u8; 16]| dxt5_of(alpha.map(|a| [90, 90, 90, a]));
+    let alphas = |px: &[[u8; 4]; 16]| px.map(|p| p[3]);
+    let edge = [0, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255];
+    let tries = full_size_tries(&block(edge));
+    assert_eq!(tries.len(), 5, "as it is, then four passes");
+    for px in &tries {
+        let a = alphas(px);
+        assert!(a[..8].iter().all(|&a| a == 0) && a[9..].iter().all(|&a| a == 255), "{a:?}");
+    }
+    // Nearly clear, nearly opaque and in between: one value, which is clear or opaque when some pixel is.
+    let two = |a: u8, b: u8| std::array::from_fn(|i| if i % 2 == 0 { a } else { b });
+    for (a, b, want) in [(0, 20, 0..=0), (235, 255, 255..=255), (100, 116, 100..=116)] {
+        let last = alphas(full_size_tries(&block(two(a, b))).last().unwrap());
+        assert!(last.iter().all(|v| *v == last[0] && want.contains(v)), "{a} {b}: {last:?}");
+    }
+}
+
+/// White, black and grey keep their shade in the simplified forms, and a smooth picture does not get darker.
+#[test]
+fn simplified_textures_keep_their_brightness() {
+    for shade in [0u8, 255] {
+        for px in full_size_tries(&dxt5_of([[shade, shade, shade, 255]; 16])) {
+            assert_eq!(px, [[shade, shade, shade, 255]; 16]);
+        }
+    }
+    let mean = |px: &[[u8; 4]; 16]| px.iter().flat_map(|p| &p[..3]).map(|&v| v as i32).sum::<i32>();
+    let mut shift = [0i32; 5];
+    let shades = 230u8;
+    for s in 0..shades {
+        let px = std::array::from_fn(|i| [s + i as u8, s + (i / 4 * 6) as u8, s + 12, 255]);
+        let tries = full_size_tries(&dxt5_of(px));
+        shift.iter_mut().zip(&tries).for_each(|(sum, t)| *sum += mean(t) - mean(&px));
+    }
+    let shift = shift.map(|s| s as f32 / (48.0 * shades as f32));
+    assert!(shift.iter().all(|s| s.abs() < 1.5), "{shift:?}");
 }

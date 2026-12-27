@@ -73,6 +73,11 @@ pub(super) fn shared_data_warning(files: &[String]) -> Option<String> {
     })
 }
 
+/// The one warning for the `slots` of the game that different textures of the mod would share.
+pub(super) fn shared_slots_warning(slots: usize) -> String {
+    format!("{slots} shared stock texture slot(s) had conflicting mod variants (kept one variant in place)")
+}
+
 /// What is said of a file only the non-BIN files `fixed` name: they do not count as references.
 pub(super) fn named_only_by(fixed: &[String]) -> String {
     format!("named only by {}, not a BIN, which reads that name as it is", shown(fixed, 3, ", "))

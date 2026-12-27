@@ -581,7 +581,7 @@ fn old_types_become_those_of_the_game() {
         entry("ahri.wad.client", "a/new.tex", &dxt5(32, true, 2)),
     ]);
     // What is left is in both.
-    assert_eq!(outdated::update_types(&mut m, &index), (n, 2 * 2));
+    assert_eq!(outdated::update_types(&mut m, &index, &Default::default()), (n, 2 * 2));
     assert!(m.entries[0].data == skin(true));
     assert!(m.entries[1].data == skin(true), "nothing to do");
     std::fs::remove_dir_all(&root).ok();
@@ -657,6 +657,242 @@ fn missing_files_are_counted() {
         entry("ahri.wad.client", "a/hashes.bin", &bin_with_refs(&["a/stock.tex", "a/gone.skn", "a/gone.anm"], false)),
         entry("ahri.wad.client", "a/own.skn", b"skn"),
     ]);
-    assert_eq!(missing::missing_files(&m, &index), 2);
+    assert_eq!(missing::missing_files(&m, &index, &Default::default()), 2);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// `2x_`/`4x_` copies the game does not have are left out when a name in the mod's BINs or edits only implies them.
+#[test]
+fn small_copies_the_game_does_not_have_are_left_out() {
+    let root = tmp_root("prepare_small_copies");
+    let pic = |seed: u32| dxt5(32, true, seed);
+    fake_install(&root, &[(AHRI, vec![("a/old.dds", 3, pic(1)), ("a/2x_old.dds", 3, pic(2))])]);
+    let index = GameIndex::build(&root).unwrap();
+    let skin =
+        bin_with_refs(&["a/old.dds", "a/new.tex", "a/spelled.dds", "a/2x_spelled.dds", "a/new_events.bnk"], true);
+    let files = |skin: &[u8]| {
+        vec![
+            entry("ahri.wad.client", "a/2x_new.dds", &pic(3)), // the BIN names a/new.tex
+            entry("ahri.wad.client", "a/4x_new.tex", &pic(4)),
+            entry("ahri.wad.client", "a/4x_edit.tex", &pic(5)), // game_data.yaml names a/edit.tex
+            entry("ahri.wad.client", "a/new.tex", &pic(6)),
+            entry("ahri.wad.client", "a/2x_old.dds", &pic(7)), // the game has it
+            entry("ahri.wad.client", "a/2x_spelled.tex", &pic(8)), // named itself
+            entry("ahri.wad.client", "a/2x_other.dds", &pic(9)), // nothing says what it is
+            entry("ahri.wad.client", "a/new_audio.bnk", &noise(b"BKHD", 200, 1)),
+            entry("ahri.wad.client", "data/characters/ahri/skins/skin0.bin", skin),
+        ]
+    };
+    let mut m = loaded_mod(files(&skin));
+    m.game_data_yaml = Some("modules:\n- target: data/a.bin\n  Obj: {mIcon: a/edit.tex}\n".into());
+    let note = leave_out_small_copies(&mut m, &index).unwrap();
+    assert!(note.starts_with("3 smaller texture copies"), "{note}");
+    let left: Vec<_> = m.entries.iter().map(|e| e.path_hint.clone().unwrap()).collect();
+    let all: Vec<_> = files(&skin).iter().map(|e| e.path_hint.clone().unwrap()).collect();
+    assert_eq!(left, all[3..]);
+    assert_eq!(leave_out_small_copies(&mut m, &index), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The paths a BIN of [`bin_with_refs`] names.
+fn paths_in(e: &ModEntry) -> Vec<String> {
+    let names = crate::game::selfcheck::names(&e.data).unwrap();
+    names.into_iter().filter_map(|(_, path)| path).collect()
+}
+
+/// A path that leads nowhere becomes that of the same file: without its tag in the same folder, whatever it is,
+/// or a texture of that name elsewhere when there is only one picture to choose from. The mod gets a copy of one
+/// that is not loaded with it.
+#[test]
+fn files_under_another_name_are_found_again() {
+    let root = tmp_root("prepare_renamed");
+    let (pic, mask) = (dxt5(32, true, 1), dxt5(32, true, 2));
+    let stock = vec![
+        ("assets/characters/ahri/smoke.tex", 3, dxt5(32, true, 3)),
+        ("assets/characters/ahri/orb.scb", 3, noise(b"r3d2", 300, 1)),
+        ("assets/characters/ahri/hold.tex", 3, pic.clone()),
+        ("assets/characters/ahri/mask.tex", 3, mask),
+        ("assets/shared/particles/fox.skn", 3, noise(b"\x33\x22\x11\x00", 300, 2)),
+    ];
+    let (white, tft) = (dxt5(32, true, 4), dxt5(32, true, 7));
+    let companions = vec![
+        ("assets/shared/particles/white.tex", 3, white.clone()),
+        ("assets/shared/particles/tft.tex", 3, tft.clone()),
+    ];
+    let voice = vec![("assets/sounds/vo/en_us/laugh.wpk", 3, wpk(&[&noise(b"RIFF", 300, 3)]))];
+    let global = vec![("assets/shared/particles/white.tex", 3, white)];
+    fake_install(
+        &root,
+        &[
+            (AHRI, stock),
+            (AHRI_FR, voice),
+            ("DATA/FINAL/Companions.wad.client", companions),
+            ("DATA/FINAL/Global.wad.client", global),
+        ],
+    );
+    let index = GameIndex::build(&root).unwrap();
+    // What the mod names, and what it becomes.
+    let renamed = [
+        ("ASSETS\\Characters/Ahri/smoke.skins_ahri_hol.dds", "assets/characters/ahri/smoke.tex"),
+        ("assets/characters/ahri/orb.skins_ahri_hol.scb", "assets/characters/ahri/orb.scb"),
+        ("assets/mine/hold.tft_set12.dds", "assets/mine/fx/hold.dds"),
+        ("assets/mine/white.dds", "assets/shared/particles/white.tex"),
+        ("assets/sounds/vo/en_us/laugh.skins_ahri_hol.wpk", "assets/sounds/vo/en_us/laugh.wpk"),
+    ];
+    let same = [
+        "assets/characters/ahri/hold.dds",
+        "assets/characters/ahri/mask.dds",
+        "assets/mine/fx/hold.dds",
+        "assets/mine/fx/mask.dds",
+        "assets/mine/tagged.skins_ahri.dds",
+        "assets/mine/tft.pie_c_13.dds",
+        // Not there: a number is no tag, two pictures have the name, and a mesh is only looked for in its folder.
+        "assets/characters/ahri/orb.2.scb",
+        "assets/mine/mask.tft_set12.dds",
+        "assets/mine/fox.skn",
+    ];
+    let named: Vec<&str> = renamed.iter().map(|r| r.0).chain(same).collect();
+    let mut m = loaded_mod(vec![
+        entry("ahri.wad.client", "a/effects.bin", &bin_with_refs(&named, true)),
+        entry("ahri.wad.client", "a/other.bin", &bin_with_refs(&[renamed[1].0], true)),
+        entry("ahri.wad.client", "assets/mine/fx/hold.dds", &tex_to_dds(&pic).unwrap()),
+        entry("ahri.wad.client", "assets/mine/fx/mask.dds", &dxt5(32, true, 5)),
+        entry("ahri.wad.client", "assets/mine/tagged.skins_ahri.dds", &dxt5(32, true, 6)),
+    ]);
+    let repairs = repair_mod(&mut m, &index, &[]);
+    assert_eq!(repairs, Repairs { done: 6, left: 0, missing: 1, never_there: 2 });
+    let copy = &m.entries[5];
+    assert_eq!(
+        (copy.wad.as_str(), copy.path_hint.as_deref()),
+        ("ahri.wad.client", Some("assets/mine/tft.pie_c_13.dds"))
+    );
+    assert!(copy.path_hash == path_hash("assets/mine/tft.pie_c_13.dds") && copy.data == tft && m.entries.len() == 6);
+    let now: Vec<&str> = renamed.iter().map(|r| r.1).chain(same).collect();
+    assert_eq!(paths_in(&m.entries[0]), now);
+    assert_eq!(paths_in(&m.entries[1]), [renamed[1].1]);
+    assert_eq!(repair_mod(&mut m, &index, &[]), Repairs { done: 0, ..repairs });
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// What an effect swaps was named by a 4-byte hash: it is one of its own textures, which the mod may have moved
+/// to another folder, or which the game has under another name now. One it does not have is no loss.
+#[test]
+fn swaps_name_a_texture_of_their_effect() {
+    const GREEN: &str = "assets/characters/ahri/green.skins_ahri_hol.dds";
+    let file = |p: &str| BinValue::Fixed(KIND_FILE, path_hash(p).to_le_bytes().to_vec());
+    let hash = |p: &str| BinValue::Hash(fnv1a_32(p).to_le_bytes().to_vec());
+    let effect = |swap: &str, texture: BinValue, swapped: BinValue| {
+        let field = |n: &str, value: BinValue| BinField { name: fnv1a_32(n), value };
+        let swap = BinStruct { class_hash: fnv1a_32(swap), fields: vec![field("oldAsset", swapped)] };
+        let fields = vec![field("texture", texture), field("swap", BinValue::Struct(KIND_EMBED, Some(swap)))];
+        encode_object(&BinObject { path_hash: 1, class_hash: 0x0B1E, fields }).unwrap()
+    };
+    let bin = |objects: Vec<Vec<u8>>| {
+        PropBin { classes: vec![0x0B1E; objects.len()], objects, ..Default::default() }.to_bytes()
+    };
+    let text = |p: &str| BinValue::String(p.into());
+    let root = tmp_root("prepare_swaps");
+    let types = ["VfxAssetRemap", "Other"].map(|class| effect(class, file("a"), file("b"))).to_vec();
+    let (green, blue) = ("assets/characters/ahri/green.tex", "assets/characters/ahri/blue.tex");
+    let stock = vec![
+        ("data/characters/ahri/skins/skin0.bin", 3, bin(types)),
+        (green, 3, dxt5(32, true, 1)),
+        (blue, 3, dxt5(32, true, 2)),
+    ];
+    fake_install(&root, &[(AHRI, stock)]);
+    let index = GameIndex::build(&root).unwrap();
+    let moved = "assets/mine/characters/ahri/blue.dds";
+    let old = vec![
+        effect("VfxAssetRemap", text(blue), hash("assets/characters/ahri/blue.dds")),
+        effect("VfxAssetRemap", text(moved), hash("assets/characters/ahri/blue.dds")),
+        effect("VfxAssetRemap", text(GREEN), hash(GREEN)),
+        effect("VfxAssetRemap", text(blue), hash(GREEN)),
+        effect("Other", text(blue), hash(GREEN)),
+    ];
+    let new = vec![
+        effect("VfxAssetRemap", file(blue), file(blue)),
+        effect("VfxAssetRemap", file(moved), file(moved)),
+        effect("VfxAssetRemap", file(green), file(green)),
+        effect("VfxAssetRemap", file(blue), hash(GREEN)),
+        effect("Other", file(blue), hash(GREEN)),
+    ];
+    let mut m = loaded_mod(vec![
+        entry("ahri.wad.client", "a/effects.bin", &bin(old)),
+        entry("ahri.wad.client", moved, &dxt5(32, true, 3)),
+    ]);
+    // The renamed file, 5 textures and 3 swaps; what is no swap counts as left.
+    assert_eq!(repair_mod(&mut m, &index, &[]), Repairs { done: 1 + 5 + 3, left: 1, missing: 0, never_there: 0 });
+    assert!(m.entries[0].data == bin(new));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A spell that has another name now is found by what the scripts of the game call it, in its own champion. A mod
+/// loses the edits of one that is gone, unless it is nothing else.
+#[test]
+fn entries_find_the_spells_that_moved() {
+    let spells = |of: &[(&str, &str)]| {
+        let spell = |(name, script): &(&str, &str)| {
+            let fields = vec![BinField { name: fnv1a_32("mScriptName"), value: BinValue::String((*script).into()) }];
+            encode_object(&BinObject { path_hash: fnv1a_32(name), class_hash: 7, fields }).unwrap()
+        };
+        let objects: Vec<Vec<u8>> = of.iter().map(spell).collect();
+        PropBin { classes: vec![7; objects.len()], objects, ..Default::default() }.to_bytes()
+    };
+    let ahri = [
+        ("Characters/Ahri/Spells/AhriQ/AhriQ", "AhriQ"),
+        ("Characters/Ahri/Spells/AhriWAbility/AhriW", "AhriW"),
+        ("Characters/Ahri/Spells/One", "AhriTwice"),
+        ("Characters/Ahri/Spells/Two", "AhriTwice"),
+    ];
+    let root = tmp_root("prepare_entries");
+    let zed = ("DATA/FINAL/Champions/Zed.wad.client", spells(&[("Characters/Zed/Spells/AhriE", "AhriE")]));
+    fake_install(
+        &root,
+        &[
+            (AHRI, vec![("data/characters/ahri/ahri.bin", 3, spells(&ahri))]),
+            (zed.0, vec![("data/characters/zed/zed.bin", 3, zed.1)]),
+        ],
+    );
+    let index = GameIndex::build(&root).unwrap();
+    let document = |entries: &[&str]| {
+        let entries: String =
+            entries.iter().map(|e| format!("    Characters/Ahri/Spells/{e}: {{mValue: 1}}\n")).collect();
+        format!("modules:\n- entries:\n{entries}")
+    };
+    let of = |yaml: &str, entries: Vec<ModEntry>| {
+        let mut m = loaded_mod(entries);
+        m.game_data_yaml = Some(yaml.to_string());
+        m
+    };
+    let edited = |m: &LoadedMod| -> Vec<u32> {
+        let yaml = m.game_data_yaml.as_deref().unwrap_or("modules: []");
+        let doc = crate::formats::gamedata::read_document(yaml).unwrap();
+        let names = crate::formats::gamedata::entry_names(&doc);
+        names.iter().map(|n| crate::formats::gamedata::entry_hash(n)).collect()
+    };
+    let picture = || vec![entry("ahri.wad.client", "a/new.tex", &dxt5(32, true, 1))];
+
+    let mut m = of(&document(&["AhriQ/AhriQ", "AhriW/ahriw", "AhriE/AhriE", "AhriTwice"]), Vec::new());
+    let repairs = repair_mod(&mut m, &index, &[]);
+    assert_eq!((repairs.done, repairs.left), (1, 2), "one of another champion, one of two");
+    let mut now = [ahri[0].0, ahri[1].0].map(fnv1a_32);
+    now.sort_unstable();
+    let mut found = edited(&m);
+    found.sort_unstable();
+    assert_eq!(found, now);
+
+    // Nothing to do: the text stays as the author wrote it.
+    let present = document(&["AhriQ/AhriQ"]);
+    let mut m = of(&present, Vec::new());
+    assert_eq!(repair_mod(&mut m, &index, &[]), Repairs::default());
+    assert_eq!(m.game_data_yaml, Some(present));
+
+    let gone = document(&["AhriE/AhriE"]);
+    let mut m = of(&gone, picture());
+    assert_eq!(repair_mod(&mut m, &index, &[]).left, 1);
+    assert_eq!(m.game_data_yaml, None);
+    let mut m = of(&gone, Vec::new());
+    assert_eq!(repair_mod(&mut m, &index, &[]), Repairs::default());
+    assert_eq!(m.game_data_yaml, Some(gone), "refused when it is read");
     std::fs::remove_dir_all(&root).ok();
 }

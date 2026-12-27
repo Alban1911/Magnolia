@@ -2,13 +2,30 @@
 //! names it: files no loadable BIN names are left out, and files a referrer that cannot follow the
 //! move names are refused.
 
+use super::super::fits::resize_in_place_deep;
 use super::super::roles::load_condition;
-use super::super::warnings::{inert_warning, named_only_by, not_loaded_warning, unreferenced_warning};
-use super::super::{shown, unique, FileKey};
+use super::super::warnings::{
+    inert_warning, named_only_by, not_loaded_warning, shared_slots_warning, unreferenced_warning,
+};
+use super::super::{shown, unique, FileKey, Placement, PlannedFile};
 use super::search::Named;
 use super::Planner;
-use crate::formats::wad;
-use std::collections::{HashMap, HashSet};
+use crate::files::norm_path;
+use crate::formats::wad::{self, TocEntry};
+use crate::game::index::texture_twin;
+use crate::packing::fit::PayloadKind;
+use rayon::prelude::*;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use xxhash_rust::xxh3::xxh3_64;
+use xxhash_rust::xxh64::xxh64;
+
+/// A texture to write at the stock entry `entry`: its own one, or that of its `twin` (hash and path).
+struct Rescue {
+    t: usize,
+    entry: TocEntry,
+    twin: Option<(u64, String)>,
+}
 
 impl Planner<'_, '_> {
     /// Takes the files the game could not load out of the plan. `one_chunk`: the files that move only
@@ -19,16 +36,18 @@ impl Planner<'_, '_> {
         mut named: Named,
         one_chunk: &HashSet<FileKey>,
     ) -> HashMap<FileKey, Vec<String>> {
-        let live = self.loadable(&named.by_stock);
+        let mut live = self.loadable(&named.by_stock);
+        let not_written = self.rescue_fixed_textures(&mut live, &mut named, one_chunk);
         named.refusals.retain(|t, _| live[*t]);
         let files = &self.plan.files;
         let had_referrers: HashSet<FileKey> =
             files.iter().filter(|f| !f.referrers.is_empty()).map(|f| f.key()).collect();
         let kept_original = self.kept_original(&named, &live);
-        let mut out: Vec<usize> = (0..live.len()).filter(|&t| !live[t]).collect();
+        let mut out: Vec<usize> = (0..live.len()).filter(|t| !live[*t] && !not_written.contains(t)).collect();
         for &t in &out {
             self.leave_out(t, &mut named, one_chunk);
         }
+        out.extend(not_written);
         let mut refused: Vec<(usize, Vec<String>)> = named.refusals.into_iter().collect();
         refused.sort_unstable_by_key(|r| r.0);
         for (t, reasons) in refused {
@@ -47,6 +66,140 @@ impl Planner<'_, '_> {
         }
         self.drop_useless_bins();
         kept_original
+    }
+
+    /// Textures only files that are no BINs name (compiled Lua scripts, mapgeo, legacy particles). Those read
+    /// the name as it is, so the texture cannot move: one that misses its stock slot is encoded again, smaller,
+    /// to fit it (or the slot of its `.tex`/`.dds` twin, when the WAD has that one). Not when the user wants
+    /// textures as they are ([`PlanEnv::lossless`](super::super::PlanEnv::lossless)): then they are left out.
+    ///
+    /// Paths the game stores in one chunk get one picture: the first by name that fits. Returns the files
+    /// that are not written for one of these reasons, for the caller to take out of the plan.
+    fn rescue_fixed_textures(
+        &mut self,
+        live: &mut [bool],
+        named: &mut Named,
+        one_chunk: &HashSet<FileKey>,
+    ) -> Vec<usize> {
+        let files = &self.plan.files;
+        let fixed_only = |t: usize| {
+            let f = &files[t];
+            !live[t] && named.fixed.contains_key(&t) && !one_chunk.contains(&f.key()) && f.kind.is_texture()
+        };
+        let writable = |e: &TocEntry| matches!(e.typ, wad::TYPE_RAW | wad::TYPE_ZSTD);
+        let chunk_of = |f: &PlannedFile| Some((norm_path(&f.wad_rel), f.stock_entry?.off));
+        let written: HashMap<(String, u32), usize> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !f.is_relocated())
+            .filter_map(|(j, f)| Some((chunk_of(f)?, j)))
+            .collect();
+        let by_key: HashMap<FileKey, usize> = files.iter().enumerate().map(|(j, f)| (f.key(), j)).collect();
+
+        // Per chunk: the files that could go there, by name.
+        let mut chunks: BTreeMap<(String, u32), Vec<Rescue>> = BTreeMap::new();
+        // Files whose chunk another file of the mod has: `(file, the other one)`.
+        let mut shared: Vec<(usize, usize)> = Vec::new();
+        for t in (0..files.len()).filter(|&t| fixed_only(t)) {
+            let f = &files[t];
+            let wad_norm = norm_path(&f.wad_rel);
+            let (entry, twin) = match f.stock_entry {
+                Some(entry) => (entry, None),
+                None => {
+                    let Some(path) = f.path.as_deref().and_then(texture_twin) else { continue };
+                    let hash = xxh64(path.as_bytes(), 0);
+                    let Ok(toc) = self.env.index.toc(&f.wad_rel) else { continue };
+                    let Some(&entry) = toc.get(hash) else { continue };
+                    // The twin moves: its place cannot be both files'.
+                    let other = by_key.get(&(wad_norm.clone(), hash));
+                    if other.is_some_and(|&j| files[j].is_relocated() && !fixed_only(j)) {
+                        continue;
+                    }
+                    (entry, Some((hash, path)))
+                }
+            };
+            let chunk = (wad_norm, entry.off);
+            if let Some(&j) = written.get(&chunk) {
+                shared.push((t, j));
+            } else if writable(&entry) {
+                chunks.entry(chunk).or_default().push(Rescue { t, entry, twin });
+            }
+        }
+        self.plan.quality_matters |= !chunks.is_empty();
+        let mut as_they_are: Vec<usize> = Vec::new();
+        if self.env.lossless {
+            as_they_are = std::mem::take(&mut chunks).into_values().flatten().map(|r| r.t).collect();
+        }
+        let chunks: Vec<Vec<Rescue>> = chunks
+            .into_values()
+            .map(|mut c| {
+                c.sort_by(|a, b| files[a.t].label.cmp(&files[b.t].label));
+                c
+            })
+            .collect();
+        let fitted: Vec<Option<(usize, Vec<u8>, i32)>> = chunks
+            .par_iter()
+            .map(|c| {
+                c.iter().enumerate().find_map(|(k, r)| {
+                    let f = &files[r.t];
+                    let (bytes, level) = resize_in_place_deep(self.env.index, &f.wad_rel, &r.entry, &f.data)?;
+                    Some((k, bytes, level))
+                })
+            })
+            .collect();
+
+        let mut rescued = 0usize;
+        for (mut chunk, fit) in chunks.into_iter().zip(fitted) {
+            let Some((k, bytes, level)) = fit else { continue };
+            let Rescue { t, entry, twin } = chunk.remove(k);
+            shared.extend(chunk.iter().map(|r| (r.t, t)));
+            let f = &mut self.plan.files[t];
+            if let Some((hash, path)) = twin {
+                f.aliases = self.env.index.chunk_aliases(&f.wad_rel, &entry).unwrap_or_default();
+                f.path_hash = hash;
+                f.path = Some(path);
+                f.stock_entry = Some(entry);
+            }
+            f.kind = PayloadKind::detect(&bytes);
+            f.content = xxh3_64(&bytes);
+            f.data = Cow::Owned(bytes);
+            f.placement = Placement::InPlace { entry, level };
+            live[t] = true;
+            named.fixed.remove(&t);
+            named.refusals.remove(&t);
+            rescued += 1;
+        }
+        if rescued > 0 {
+            self.plan.warnings.push(format!(
+                "{rescued} texture(s) referenced only by non-BIN files (such as compiled Lua scripts) were re-encoded to fit their stock slot in place"
+            ));
+        }
+
+        for &t in &as_they_are {
+            let why = "it does not fit its place in the game at full quality, and the settings allow no other";
+            self.plan.kept_stock.push((self.plan.files[t].label.clone(), why.to_string()));
+        }
+        if !as_they_are.is_empty() {
+            self.plan.warnings.push(format!(
+                "{} texture(s) only fit their stock slot at a lower quality, which the settings do not allow: the game keeps the original",
+                as_they_are.len()
+            ));
+        }
+        let mut conflicts: HashSet<usize> = HashSet::new();
+        for &(t, by) in &shared {
+            let own_bytes = |j: usize| self.plan.files[j].input.map(|i| self.inputs[i].data);
+            if own_bytes(t) == own_bytes(by) {
+                continue; // Written once for both.
+            }
+            conflicts.insert(by);
+            let kept = &self.plan.files[by].label;
+            let why = format!("the game stores it together with {kept}, which is shown in its place");
+            self.plan.kept_stock.push((self.plan.files[t].label.clone(), why));
+        }
+        if !conflicts.is_empty() {
+            self.plan.warnings.push(shared_slots_warning(conflicts.len()));
+        }
+        shared.into_iter().map(|(t, _)| t).chain(as_they_are).collect()
     }
 
     /// Which files of the plan the installed game can load (by index): every file written at its own
@@ -245,7 +398,7 @@ impl Planner<'_, '_> {
                 .files
                 .iter()
                 .enumerate()
-                .filter(|(_, f)| f.kind == crate::packing::fit::PayloadKind::Bank && f.input.is_none() && !f.edited)
+                .filter(|(_, f)| f.kind == PayloadKind::Bank && f.input.is_none() && !f.edited)
                 .filter(|(_, f)| {
                     let own = super::super::banks::bank_id(&f.data);
                     !crate::formats::propbin::bnk_referenced_bank_ids(&f.data)

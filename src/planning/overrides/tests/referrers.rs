@@ -700,3 +700,204 @@ fn merged_owners_rewrite_what_any_owner_rewrites() {
     );
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Build a valid 64x64 DXT1 DDS (no mips) with deterministic block data (`period` controls
+/// compressibility: smaller period -> tighter zstd slot).
+fn dxt1_dds_64(seed: u32, period: usize) -> Vec<u8> {
+    let mut d = vec![0u8; 128 + 2048];
+    d[..4].copy_from_slice(b"DDS ");
+    d[4..8].copy_from_slice(&124u32.to_le_bytes());
+    d[8..12].copy_from_slice(&0x0008_1007u32.to_le_bytes());
+    d[12..16].copy_from_slice(&64u32.to_le_bytes());
+    d[16..20].copy_from_slice(&64u32.to_le_bytes());
+    d[20..24].copy_from_slice(&2048u32.to_le_bytes());
+    d[76..80].copy_from_slice(&32u32.to_le_bytes());
+    d[80..84].copy_from_slice(&4u32.to_le_bytes());
+    d[84..88].copy_from_slice(b"DXT1");
+    d[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+    for i in 0..256usize {
+        let k = ((i % period) as u32).wrapping_add(seed).wrapping_mul(2_654_435_761);
+        let c0 = (k as u16) | 0x8000;
+        let c1 = ((k >> 16) as u16) & 0x7FFF;
+        let off = 128 + i * 8;
+        d[off..off + 2].copy_from_slice(&c0.to_le_bytes());
+        d[off + 2..off + 4].copy_from_slice(&c1.to_le_bytes());
+        d[off + 4..off + 8].copy_from_slice(&k.rotate_left(7).to_le_bytes());
+    }
+    d
+}
+
+/// Build a valid 64x64 DXT1 TEX (no mips) from the same block pattern.
+fn dxt1_tex_64(seed: u32, period: usize) -> Vec<u8> {
+    let dds = dxt1_dds_64(seed, period);
+    let mut t = b"TEX\0".to_vec();
+    t.extend_from_slice(&64u16.to_le_bytes());
+    t.extend_from_slice(&64u16.to_le_bytes());
+    t.extend_from_slice(&[1, 10, 0, 0]);
+    t.extend_from_slice(&dds[128..]);
+    t
+}
+
+/// Build a detailed 64x64 translucent DXT5 DDS with full mip chain (larger `usz` and harder to compress
+/// than a stock DXT1 slot, and with no lossless DXT1 form).
+fn detailed_dxt5_dds_64(seed: u32) -> Vec<u8> {
+    let mut d = vec![0u8; 128];
+    d[..4].copy_from_slice(b"DDS ");
+    d[4..8].copy_from_slice(&124u32.to_le_bytes());
+    d[8..12].copy_from_slice(&0x000A_1007u32.to_le_bytes());
+    d[12..16].copy_from_slice(&64u32.to_le_bytes());
+    d[16..20].copy_from_slice(&64u32.to_le_bytes());
+    d[20..24].copy_from_slice(&4096u32.to_le_bytes());
+    d[28..32].copy_from_slice(&7u32.to_le_bytes());
+    d[76..80].copy_from_slice(&32u32.to_le_bytes());
+    d[80..84].copy_from_slice(&4u32.to_le_bytes());
+    d[84..88].copy_from_slice(b"DXT5");
+    d[108..112].copy_from_slice(&0x0040_1008u32.to_le_bytes());
+    let total_blocks: usize = [256, 64, 16, 4, 1, 1, 1].into_iter().sum();
+    for i in 0..total_blocks {
+        let k = (i as u32).wrapping_add(seed).wrapping_mul(2_654_435_761).rotate_left(11);
+        let c0 = (k as u16) | 0x8000;
+        let c1 = ((k >> 16) as u16) & 0x7FFF;
+        let mut blk = [0u8; 16];
+        blk[..2].fill(100);
+        blk[8..10].copy_from_slice(&c0.to_le_bytes());
+        blk[10..12].copy_from_slice(&c1.to_le_bytes());
+        blk[12..16].copy_from_slice(&k.rotate_left(19).to_le_bytes());
+        d.extend_from_slice(&blk);
+    }
+    d
+}
+
+/// A compiled Lua script that names `paths`.
+fn lua_with(paths: &[&str]) -> Vec<u8> {
+    let mut b = b"\x1bLuaQ\x00\x01\x04\x08\x04\x08\x00".to_vec();
+    for p in paths {
+        b.push(0);
+        b.extend_from_slice(p.as_bytes());
+        b.push(0);
+    }
+    b
+}
+
+/// Stock textures named only by compiled Lua scripts (`.luaobj`) — whether stock, `.dds`→`.tex`
+/// twin, or mod-shipped `.luaobj` — cannot be redirected, so when they exceed their stock slot they
+/// are re-encoded/resized in place into their stock slot instead of being skipped.
+#[test]
+fn fixed_referrer_stock_textures_are_rescued_in_place() {
+    let root = tmp_root("plan_luaobj_rescue");
+    let direct = "assets/characters/zed/hud/icons2d/zed_buff.dds";
+    let twin_dds = "assets/characters/zed/hud/icons2d/zed_twin.dds";
+    let twin_tex = "assets/characters/zed/hud/icons2d/zed_twin.tex";
+    let mod_lua_icon = "assets/characters/zed/hud/icons2d/zed_modlua.dds";
+
+    let stock_lua =
+        lua_with(&["ASSETS/Characters/Zed/HUD/Icons2D/Zed_Buff.dds", "ASSETS/Characters/Zed/HUD/Icons2D/Zed_Twin.dds"]);
+    let stock_slot_lua = lua_with(&["ASSETS/Characters/Zed/HUD/Icons2D/Placeholder_Long_Name_For_Space.dds"]);
+    let mod_lua = lua_with(&["ASSETS/Characters/Zed/HUD/Icons2D/Zed_ModLua.dds"]);
+
+    // Slots of 2176 and 2060 bytes: too small for a DXT5 with all its mips, which is translucent and so has
+    // no smaller lossless form either.
+    fake_install(
+        &root,
+        &[
+            (
+                "DATA/FINAL/Champions/Zed.wad.client",
+                vec![
+                    (direct, 3, dxt1_dds_64(1, 96)),
+                    (twin_tex, 3, dxt1_tex_64(2, 96)),
+                    (mod_lua_icon, 3, dxt1_dds_64(3, 96)),
+                ],
+            ),
+            (
+                "DATA/FINAL/Scripts.wad.client",
+                vec![("data/buffs/zed_buff.luaobj", 3, stock_lua), ("data/buffs/zed_custom.luaobj", 3, stock_slot_lua)],
+            ),
+        ],
+    );
+    let gi = GameIndex::build(&root).unwrap();
+    let env = env_of(&gi);
+
+    let d1 = detailed_dxt5_dds_64(11);
+    let d2 = detailed_dxt5_dds_64(22);
+    let d3 = detailed_dxt5_dds_64(33);
+    let inputs = [
+        input("zed.wad.client", direct, &d1),
+        input("zed.wad.client", twin_dds, &d2),
+        input("zed.wad.client", mod_lua_icon, &d3),
+        input("scripts.wad.client", "data/buffs/zed_custom.luaobj", &mod_lua),
+    ];
+    let p = plan(&inputs, &env).unwrap();
+    assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
+    assert!(p.unreferenced.is_empty(), "{:?}", p.unreferenced);
+    assert!(matches!(placement_of(&p, "zed_buff.dds"), Placement::InPlace { .. }));
+    assert!(matches!(placement_of(&p, "zed_twin.dds"), Placement::InPlace { .. }));
+    assert!(matches!(placement_of(&p, "zed_modlua.dds"), Placement::InPlace { .. }));
+
+    // The twin `.dds` rescues into the stock `.tex` slot cleanly.
+    let twin_f = p.files.iter().find(|f| f.label.ends_with("zed_twin.dds")).unwrap();
+    assert_eq!(twin_f.path_hash, wad::path_hash(twin_tex));
+    assert!(twin_f.data.starts_with(b"TEX\0"));
+
+    // All rescued textures align cleanly to their exact stock slot sizes and checksums.
+    let sw = finalize_stock(&p, None).unwrap();
+    assert_eq!(sw.len(), 4);
+    for w in &sw {
+        assert_eq!(w.bytes.len(), w.entry.csz as usize);
+        assert_eq!(xxhash_rust::xxh3::xxh3_64(&w.bytes), w.entry.checksum);
+    }
+    assert!(
+        p.warnings.iter().any(|w| w.starts_with("3 texture(s)") && w.contains("re-encoded to fit")),
+        "{:?}",
+        p.warnings
+    );
+    assert!(p.quality_matters);
+
+    // The user wants no lower quality: they are left out, the script the mod brings is not.
+    let p = plan(&inputs, &env.with_lossless(true)).unwrap();
+    assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
+    assert_eq!((p.files.len(), p.kept_stock.len(), p.quality_matters), (1, 3, true));
+    assert!(p.unreferenced.is_empty() && p.inert.is_empty(), "{:?} {:?}", p.unreferenced, p.inert);
+    assert!(p.warnings.iter().any(|w| w.starts_with("3 texture(s) only fit")), "{:?}", p.warnings);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Two icons the game stores as one chunk: only one of them can be shown. It says which, and installs one
+/// picture for both without a word when they are the same.
+#[test]
+fn rescued_textures_of_one_chunk_are_not_both_installed() {
+    let root = tmp_root("plan_luaobj_shared");
+    let (a, b) = ("assets/ux/icon_a.dds", "assets/ux/icon_b.dds");
+    let ui = "DATA/FINAL/UI.wad.client";
+    let lua = lua_with(&["ASSETS/UX/Icon_A.dds", "ASSETS/UX/Icon_B.dds"]);
+    fake_install(
+        &root,
+        &[
+            (ui, vec![(a, 3, dxt1_dds_64(1, 96)), (b, 3, dxt1_dds_64(1, 96))]),
+            ("DATA/FINAL/Scripts.wad.client", vec![("data/x.luaobj", 3, lua)]),
+        ],
+    );
+    share_chunk(&root, ui, a, b);
+    let gi = GameIndex::build(&root).unwrap();
+    let env = env_of(&gi);
+    let (one, other) = (detailed_dxt5_dds_64(11), detailed_dxt5_dds_64(22));
+
+    // The order of the files in the mod does not matter.
+    for swapped in [false, true] {
+        let mut inputs = [input("ui.wad.client", a, &one), input("ui.wad.client", b, &other)];
+        if swapped {
+            inputs.reverse();
+        }
+        let p = plan(&inputs, &env).unwrap();
+        assert!(p.unplaceable.is_empty() && p.unreferenced.is_empty(), "{:?} {:?}", p.unplaceable, p.unreferenced);
+        assert_eq!(p.files.len(), 1);
+        assert!(p.files[0].label.ends_with("icon_a.dds"), "{}", p.files[0].label);
+        let [(kept, why)] = p.kept_stock.as_slice() else { panic!("{:?}", p.kept_stock) };
+        assert!(kept.ends_with("icon_b.dds") && why.contains("icon_a.dds"), "{kept}: {why}");
+    }
+
+    let p = plan(&[input("ui.wad.client", a, &one), input("ui.wad.client", b, &one)], &env).unwrap();
+    assert_eq!(p.files.len(), 1);
+    assert!(p.unplaceable.is_empty() && p.unreferenced.is_empty() && p.kept_stock.is_empty());
+    assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+    std::fs::remove_dir_all(&root).ok();
+}

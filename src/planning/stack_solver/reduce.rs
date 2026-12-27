@@ -339,6 +339,8 @@ mod tests {
             mod_name: d.name.clone(),
             mod_path: d.mod_path.clone(),
             reduction: d.reduction,
+            lossless: d.lossless,
+            quality_matters: false,
             without: Vec::new(),
             under: Vec::new(),
             files: (0, 0),

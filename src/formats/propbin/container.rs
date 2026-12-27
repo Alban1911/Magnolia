@@ -248,6 +248,49 @@ impl<'a> Rd<'a> {
     }
 }
 
+/// Path hashes (`u32`) of every object declared by a `PROP`/`PTCH` BIN, without decoding fields or
+/// copying object blobs.
+pub fn declared_object_hashes(data: &[u8]) -> Result<Vec<u32>> {
+    let mut r = Rd { d: data, p: 0 };
+    if data.starts_with(PTCH_MAGIC) {
+        r.p = 4;
+        r.take(8, "PTCH header")?;
+    }
+    if data.len() < r.p + 8 || &data[r.p..r.p + 4] != PROP_MAGIC {
+        bail!("not a PROP file");
+    }
+    r.p += 4;
+    let version = r.u32("version")?;
+    if !(1..=3).contains(&version) {
+        bail!("unsupported PROP version {version} (expected 1, 2 or 3)");
+    }
+    if version >= 2 {
+        let dep_count = r.u32("dependency count")? as usize;
+        if dep_count > (data.len() - r.p) / 2 {
+            bail!("implausible PROP dependency count ({dep_count})");
+        }
+        for _ in 0..dep_count {
+            let n = r.u16("dependency length")? as usize;
+            r.take(n, "dependency string")?;
+        }
+    }
+    let obj_count = r.u32("object count")? as usize;
+    if obj_count > 200_000 || obj_count * 4 > data.len() - r.p {
+        bail!("implausible or truncated PROP class table ({obj_count})");
+    }
+    r.take(obj_count * 4, "class table")?;
+    let mut out = Vec::with_capacity(obj_count);
+    for i in 0..obj_count {
+        let sz = r.u32("object size")? as usize;
+        if sz < 6 {
+            bail!("PROP object {i} size {sz} out of bounds");
+        }
+        let blob = r.take(sz, "object").with_context(|| format!("PROP object {i} size {sz} out of bounds"))?;
+        out.push(u32_at(blob, 0));
+    }
+    Ok(out)
+}
+
 /// The smallest `PROP` that loads another BIN: its path as the only dependency, and no object.
 pub fn build_stub_bin(link: &str) -> Vec<u8> {
     PropBin { dependencies: vec![link.as_bytes().to_vec()], ..Default::default() }.to_bytes()

@@ -22,7 +22,7 @@ use std::thread;
 
 /// Version of what `conditions_cache.json` holds, part of every key in it. Raise it when planning records
 /// something else about a mod without a new version of the package: every mod is then looked at again.
-const CONDITIONS_CACHE_VERSION: u32 = 24;
+const CONDITIONS_CACHE_VERSION: u32 = 25;
 
 /// What looking at a mod told, remembered between starts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,10 +91,11 @@ impl SharedApp {
         let without: String = d.without.iter().map(|h| format!(" without {h:016x}")).collect();
         let under: String = d.under.iter().map(|p| under_mark(&p.to_string_lossy())).collect();
         format!(
-            "{}|{}|{locale}|reduction {}{without}{under}|{env_key}",
+            "{}|{}|{locale}|reduction {}{}{without}{under}|{env_key}",
             d.mod_path.display(),
             d.content_id(),
-            d.reduction
+            d.reduction,
+            if d.lossless { " lossless" } else { "" }
         )
     }
 
@@ -167,12 +168,13 @@ fn under_mark(mod_path: &str) -> String {
     format!(" under <{mod_path}>")
 }
 
-/// `m` alone, as the solver names it.
-fn descriptor(m: &LibraryMod) -> ModDescriptor {
+/// `m` alone, as the solver names it, with the texture quality the settings allow.
+fn descriptor(m: &LibraryMod, settings: &UiSettings) -> ModDescriptor {
     ModDescriptor {
         id: m.id.clone(),
         name: m.name.clone(),
         mod_path: PathBuf::from(&m.mod_path),
+        lossless: !settings.allow_reduced_textures,
         ..ModDescriptor::default()
     }
 }
@@ -195,7 +197,7 @@ pub(super) fn check_alone(
     env: &StackEnv,
     loud: bool,
 ) -> Result<ModConditions> {
-    let result = lowest_step(&descriptor(m), max_reduction(settings), |d| {
+    let result = lowest_step(&descriptor(m, settings), max_reduction(settings), |d| {
         if loud {
             checking(app, d);
         }

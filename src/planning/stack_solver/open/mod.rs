@@ -14,7 +14,7 @@ use crate::formats::mod_reader::LoadedMod;
 use crate::planning::asset::DetectedSkinBin;
 use crate::planning::classify::{split_mod, ClaimEnv, ModSplit, PartKind};
 use crate::planning::own_shader::CustomShader;
-use crate::planning::prepare::{prepare_mod, repair_mod, Repairs, MAX_REDUCTION};
+use crate::planning::prepare::{leave_out_small_copies, prepare_mod, repair_mod, Repairs, MAX_REDUCTION};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -103,7 +103,9 @@ impl OpenMod {
         let (mut loaded, files) = join::read(desc)?;
         let loose = loose_files(&loaded);
         let t1 = Instant::now();
-        let repairs = repair_mod(&mut loaded, env.index);
+        let small_copies = leave_out_small_copies(&mut loaded, env.index);
+        let excluded: Vec<&str> = env.live.not_stock.iter().map(String::as_str).collect();
+        let repairs = repair_mod(&mut loaded, env.index, &excluded);
         let mut notes = prepare_mod(&mut loaded, env.index, desc.reduction);
         if !notes.is_empty() {
             notes.insert(
@@ -111,6 +113,7 @@ impl OpenMod {
                 format!("Texture quality lowered to make it fit (step {} of {})", desc.reduction, MAX_REDUCTION),
             );
         }
+        notes.extend(small_copies);
         let t2 = Instant::now();
         let claims =
             ClaimEnv { index: env.index, catalog: env.catalog, locale: env.locale(), not_stock: &env.live.not_stock };
@@ -123,7 +126,6 @@ impl OpenMod {
         loaded.entries.iter().for_each(|e| {
             edited.remove(&e.path_hash);
         });
-        let excluded: Vec<&str> = env.live.not_stock.iter().map(String::as_str).collect();
         if needs_baking(&loaded, &split, env, &excluded)? {
             notes.extend(bake(&mut loaded, &modules, env.index, &excluded)?);
             split = parts_of(&loaded)?;
@@ -258,6 +260,7 @@ impl OpenMod {
                             &p.loaded,
                             p.external_refs.clone(),
                             self.shader_keys.iter().cloned().collect(),
+                            self.desc.lossless,
                             index,
                             live,
                             env.catalog,
@@ -336,6 +339,8 @@ impl OpenMod {
             mod_name: desc.name.clone(),
             mod_path: desc.mod_path.clone(),
             reduction: desc.reduction,
+            lossless: desc.lossless,
+            quality_matters: planners.iter().any(|p| p.planner.quality_matters()),
             without: desc.without.clone(),
             under: desc.under.clone(),
             files: self.files,

@@ -2,7 +2,7 @@
 //! that is too big for its slot and cannot go anywhere else.
 
 use super::dds::{at, put32, DDPF_FOURCC, DDPF_RGB, DDSCAPS2_NOT_2D};
-use super::decode::{decode_top_level, MAX_DECODED_EDGE};
+use super::decode::{decode_top_level, dxt5_alphas, MAX_DECODED_EDGE};
 use super::encode::{encode_colour_fast, encode_dxt5_alpha};
 use super::*;
 
@@ -229,9 +229,105 @@ fn build(stock: &[u8], w: usize, h: usize, target: &Target, top: &[u8]) -> Vec<u
     out
 }
 
+/// How much detail one pass of [`simplify`] gives up so that a texture compresses better at the same size.
+struct Pass {
+    /// A block whose colours (or alphas) are at most this far apart, of 255, becomes a single one.
+    flat: u8,
+    /// How many low bits of the end points of a colour block go.
+    dropped_bits: u32,
+    /// A block whose colours are at most this far apart keeps only its two end points (0: none does).
+    two_colours: u8,
+}
+
+/// The passes, from the least visible one.
+const PASSES: [Pass; 4] = [
+    Pass { flat: 0, dropped_bits: 1, two_colours: 0 },
+    Pass { flat: 24, dropped_bits: 1, two_colours: 0 },
+    Pass { flat: 36, dropped_bits: 1, two_colours: 48 },
+    Pass { flat: 48, dropped_bits: 2, two_colours: 64 },
+];
+
+/// The channel `v` of `bits` bits at the nearest of the values `bits - dropped` bits have: black stays black and
+/// white stays white.
+fn coarser(v: u32, bits: u32, dropped: u32) -> u32 {
+    let (all, kept) = ((1 << bits) - 1, (1 << (bits - dropped)) - 1);
+    let level = (v * kept + all / 2) / all;
+    (level * all + kept / 2) / kept
+}
+
+/// The colour block `blk` in four-colour mode (`c0 >= c1`, as [`encode_colour_fast`] writes it) with less detail.
+fn simplify_colour(blk: &mut [u8], pass: &Pass) {
+    let end = |at: usize| u16::from_le_bytes([blk[at], blk[at + 1]]) as u32;
+    let channels = |c: u32| [c >> 11, (c >> 5) & 63, c & 31];
+    const BITS: [u32; 3] = [5, 6, 5];
+    let (c0, c1) = (channels(end(0)), channels(end(2)));
+    let mut idx = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
+    let full = |c: u32, k: usize| c * 255 / ((1 << BITS[k]) - 1);
+    let apart = (0..3).map(|k| full(c0[k], k).abs_diff(full(c1[k], k))).max().unwrap_or(0);
+    let pack = |c: [u32; 3]| {
+        let c: [u32; 3] = std::array::from_fn(|k| coarser(c[k], BITS[k], pass.dropped_bits));
+        (c[0] << 11 | c[1] << 5 | c[2]) as u16
+    };
+    let (mut e0, mut e1) = (pack(c0), pack(c1));
+    if apart <= pass.flat as u32 || e0 == e1 {
+        // The mean of the 16 pixels. In thirds of the way from `c1` to `c0`: 3, 0, 2 and 1.
+        let share: u32 = (0..16).map(|p| [3, 0, 2, 1][(idx >> (2 * p) & 3) as usize]).sum();
+        let mean = pack(std::array::from_fn(|k| (c0[k] * share + c1[k] * (48 - share) + 24) / 48));
+        (e0, e1, idx) = (mean, mean, 0);
+    } else {
+        if e0 < e1 {
+            // The order of the end points chooses the mode.
+            (e0, e1) = (e1, e0);
+            idx ^= 0x5555_5555;
+        }
+        if apart <= pass.two_colours as u32 {
+            // The colours between the end points (2 and 3) become the one they are closer to (0 and 1).
+            idx &= 0x5555_5555;
+        }
+    }
+    blk[..2].copy_from_slice(&e0.to_le_bytes());
+    blk[2..4].copy_from_slice(&e1.to_le_bytes());
+    blk[4..8].copy_from_slice(&idx.to_le_bytes());
+}
+
+/// The alpha block `blk` with a single value when those its pixels have are at most `flat` apart. Pixels that
+/// are fully transparent or opaque stay so.
+fn flatten_alpha(blk: &mut [u8], flat: u8) {
+    let alphas = dxt5_alphas(blk[0], blk[1]);
+    let bits = blk[2..8].iter().rev().fold(0u64, |v, &b| v << 8 | b as u64);
+    let used = || (0..16).map(|p| alphas[(bits >> (3 * p) & 7) as usize]);
+    let (min, max) = (used().min().unwrap_or(0), used().max().unwrap_or(0));
+    if max - min > flat || (min == 0 && max == 255) {
+        return;
+    }
+    let one = match (min, max) {
+        (0, _) => 0,
+        (_, 255) => 255,
+        _ => min + (max - min) / 2,
+    };
+    blk.copy_from_slice(&[one, one, 0, 0, 0, 0, 0, 0]);
+}
+
+/// The DXT1 or DXT5 texture `built` (what [`build`] made for `stock`) after a pass.
+fn simplify(built: &[u8], stock: &[u8], fmt: TargetFmt, pass: &Pass) -> Vec<u8> {
+    let mut out = built.to_vec();
+    let start = if stock.starts_with(TEX_MAGIC) { 12 } else { at::DATA };
+    if fmt == TargetFmt::Dxt5 {
+        for blk in out[start..].as_chunks_mut::<16>().0 {
+            let (alpha, colour) = blk.split_at_mut(8);
+            flatten_alpha(alpha, pass.flat);
+            simplify_colour(colour, pass);
+        }
+    } else {
+        out[start..].as_chunks_mut::<8>().0.iter_mut().for_each(|blk| simplify_colour(blk, pass));
+    }
+    out
+}
+
 /// `mod_data` (`TEX\0` or `DDS `) resized and encoded like `stock_data`: container, format, mip levels
-/// and dimensions. Returns what `accept` makes of the first candidate it takes: the stock size, then
-/// half of it, then a quarter.
+/// and dimensions. Returns what `accept` makes of the first candidate it takes: the stock size
+/// (trying gentle DXT block simplification before halving when only the compressed budget is tight),
+/// then half of it, then a quarter.
 pub fn downscale_for_slot<T>(
     mod_data: &[u8],
     stock_data: &[u8],
@@ -243,11 +339,19 @@ pub fn downscale_for_slot<T>(
     let target = target(stock_data)?;
     let (mut w, mut h, mut picture) = decode_top_level(mod_data).ok()?;
     let (mut tw, mut th) = (target.w, target.h);
-    for _ in 0..3 {
+    for step in 0..3 {
         picture = resize_bgra(&picture, w, h, tw, th);
         (w, h) = (tw, th);
-        if let Some(ok) = accept(build(stock_data, w, h, &target, &picture)) {
+        let built = build(stock_data, w, h, &target, &picture);
+        if let Some(ok) = accept(built.clone()) {
             return Some(ok);
+        }
+        if step == 0 && matches!(target.fmt, TargetFmt::Dxt1 | TargetFmt::Dxt5) {
+            for pass in &PASSES {
+                if let Some(ok) = accept(simplify(&built, stock_data, target.fmt, pass)) {
+                    return Some(ok);
+                }
+            }
         }
         if tw <= 8 && th <= 8 {
             break;

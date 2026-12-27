@@ -48,6 +48,9 @@ pub struct PlanEnv<'a> {
     /// slot dimensions/format so they fit in place (only enabled when lossless relocation cannot
     /// fit in available containers or a texture cannot be relocated).
     pub allow_resize: bool,
+    /// The user wants no texture of lower quality: a texture that only fits re-encoded, at the one place it
+    /// can be, is left out.
+    pub lossless: bool,
 }
 
 impl<'a> PlanEnv<'a> {
@@ -62,6 +65,7 @@ impl<'a> PlanEnv<'a> {
             searched: Vec::new(),
             shader_keys: HashSet::new(),
             allow_resize: false,
+            lossless: false,
         };
         let enabled = livecheck::enabled_modes(&livecheck::mode_universe(index));
         env.searched = livecheck::comounted_wads(index, &enabled, &env.locale)
@@ -80,6 +84,12 @@ impl<'a> PlanEnv<'a> {
     /// The same environment with [`PlanEnv::shader_keys`] set.
     pub fn with_shader_keys(mut self, keys: HashSet<String>) -> Self {
         self.shader_keys = keys;
+        self
+    }
+
+    /// The same environment with [`PlanEnv::lossless`] set to `lossless`.
+    pub fn with_lossless(mut self, lossless: bool) -> Self {
+        self.lossless = lossless;
         self
     }
 

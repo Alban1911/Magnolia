@@ -45,6 +45,9 @@ fn bin_path(m: &str) -> String {
     format!("data/ux/{m}.bin")
 }
 
+/// The icon of [`Applied::with_script_icon`].
+const ICON: &str = "assets/ux/icon.tex";
+
 /// The object of the BIN of every mod that names no file: its `mValue` is 5 in the game.
 const NUMBER: u32 = 0x2fff;
 
@@ -694,6 +697,33 @@ impl Applied {
             archive: stage.mod_path("a"),
             stage,
         }
+    }
+
+    /// With mod "a": a file that fits, and an icon only a script names, too large for its place.
+    pub(crate) fn with_script_icon(name: &str) -> Applied {
+        let (ui, fits) = (MODS[0].1, "assets/ux/fits.dds");
+        let script = [b"\x1bLuaQ\0", ICON.as_bytes(), b"\0"].concat();
+        let stock: Files = vec![
+            (ICON.into(), 3, tiny_tex(32, 32)),
+            (fits.into(), 3, noise(b"DDS ", 600, 1)),
+            ("data/ux/icon.luaobj".into(), 3, script),
+        ];
+        let stage = Stage::with(name, vec![(ui, stock)], &[]);
+        let icon: Vec<u8> = tiny_tex(128, 128).iter().enumerate().map(|(i, b)| b ^ ((i >= 12) as u8 * 0x55)).collect();
+        stage.pack("a", None, &[(ui, ICON.into(), icon), (ui, fits.into(), noise(b"DDS ", 500, 2))]);
+        stage.apply(&["a"]).unwrap();
+        Applied {
+            catalog: stage.cat.clone(),
+            game: stage.fk.game.clone(),
+            state_dir: stage.fk.state.clone(),
+            archive: stage.mod_path("a"),
+            stage,
+        }
+    }
+
+    /// Whether the icon of [`Applied::with_script_icon`] is another one than the game's.
+    pub(crate) fn icon_changed(&self) -> bool {
+        self.stage.read(MODS[0].1, wad::path_hash(ICON)).unwrap() != tiny_tex(32, 32)
     }
 
     /// The quality step mod `m` was applied at.

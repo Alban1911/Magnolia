@@ -40,6 +40,7 @@ mod resize;
 mod shrink;
 
 pub use dds::tex_to_dds;
+pub use decode::same_picture;
 pub use detail::detail_lost_by_halving;
 pub use opaque::opaque_dxt5_to_dxt1;
 pub use preview::tex_or_dds_to_png;

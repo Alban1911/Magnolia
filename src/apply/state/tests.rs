@@ -138,6 +138,7 @@ fn directives_compare_in_canonical_form() {
         content: String::new(),
         applier: APPLIER_VERSION,
         reduction: 0,
+        lossless: false,
         spare_used: Vec::new(),
         without: Vec::new(),
         under: Vec::new(),

@@ -90,6 +90,19 @@ file, stops the installation.
 - **Renamed shared BINs.** The game keeps what several skins have in common in a BIN named after all of them, so a new
   skin gives it another name. Links to a BIN that is gone are removed. A skin that then asks for an object nothing loads
   gets a link to the BIN of its champion that has it now.
+- **Renamed files.** Many file names used to have a tag (`smoke.skins_ahri_hol.tex`) that the game no longer uses. A path
+  that leads nowhere is looked for without its tag in the same folder. A missing texture may also be one of the same name
+  that the mod uses elsewhere, or that all champions share, if every one of that name is the same picture. When the game
+  doesn't load the file together with the mod, the mod gets a copy of it.
+- **Renamed spells.** The `entries:` of a `game_data.yaml` name the objects they change. A spell that is no longer there
+  under that name is looked for by its script name in the BIN of its champion. If it is gone, only the edits that need it
+  are left out.
+- **Edits without a BIN.** A mod may only say what it changes in the game's BINs, in a `game_data.yaml` or in the data of
+  a `.modpkg`. It names a BIN (`target:`) or the objects to change (`entries:`). For those, Magnolia reads which objects
+  every BIN of the game has, once per patch, and edits each BIN that has one of them.
+- **Files only scripts name.** Compiled Lua scripts name some icons, and nothing can be rewritten there. Such a texture
+  stays at its own path: when it doesn't fit its slot, it is encoded again at the size of the game's own, with as little
+  loss as needed.
 - **Copies in map WADs.** Map WADs hold copies of champion files. They are changed together.
 - **Edited BINs.** When a `game_data.yaml` edits a map BIN that also names a file that moves, the edited BIN is treated like
   a file of the mod.

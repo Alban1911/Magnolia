@@ -339,6 +339,7 @@ impl Stage {
             name: m.into(),
             mod_path: self.mod_path(m),
             reduction: 0,
+            lossless: false,
             without: Vec::new(),
             under: Vec::new(),
         }

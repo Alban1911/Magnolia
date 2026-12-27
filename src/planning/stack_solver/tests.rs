@@ -59,6 +59,8 @@ fn cond(id: &str, parts: Vec<PartConditions>) -> ModConditions {
         mod_name: id.into(),
         mod_path: PathBuf::from(format!("C:/mods/{id}.fantome")),
         reduction: 0,
+        lossless: false,
+        quality_matters: false,
         without: Vec::new(),
         under: Vec::new(),
         files: (0, 0),

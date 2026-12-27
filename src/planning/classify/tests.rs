@@ -1,6 +1,7 @@
 use super::*;
+use crate::formats::gamedata::parse_game_data_yaml;
 use crate::formats::mod_reader::ModEntry;
-use crate::formats::propbin::PropBin;
+use crate::formats::propbin::{encode_object, fnv1a_32, BinObject, PropBin};
 use crate::planning::overrides::test_support::{fake_install, tmp_root};
 use crate::planning::test_support::{entry, loaded_mod};
 use std::collections::HashSet;
@@ -243,4 +244,59 @@ fn ignored_members_are_reported_once() {
     assert!(with_generic.mod_warnings(&m).is_empty());
     m.ignored_files.clear();
     assert!(skin_only.mod_warnings(&m).is_empty());
+}
+
+/// An `entries:` game_data module resolves each object name against the install's stock BINs via
+/// `GameIndex::bins_declaring` and routes by the declaring BIN's owner WAD (map vs UI).
+#[test]
+fn entries_module_resolves_via_game_index_and_routes_by_owner() {
+    let bin_declaring = |obj_name: &str| {
+        let obj = BinObject { path_hash: fnv1a_32(obj_name), class_hash: fnv1a_32("SpellObject"), fields: Vec::new() };
+        PropBin {
+            version: 3,
+            classes: vec![obj.class_hash],
+            objects: vec![encode_object(&obj).unwrap()],
+            ..Default::default()
+        }
+        .to_bytes()
+    };
+    let root = tmp_root("classify_entries");
+    let champ_bin = "data/characters/kayn/kayn.bin";
+    let map_bin = "data/maps/shipping/map30/map30.bin";
+    fake_install(
+        &root,
+        &[
+            ("DATA/FINAL/Champions/Kayn.wad.client", vec![(champ_bin, 3, bin_declaring("Characters/Kayn/Spells/Q"))]),
+            ("DATA/FINAL/Maps/Shipping/Map30.wad.client", vec![(map_bin, 3, bin_declaring("Maps/Map30/Root"))]),
+        ],
+    );
+    let gi = GameIndex::build(&root).unwrap();
+
+    let champ_gd = "version: 1\nmodules:\n- entries:\n    Characters/Kayn/Spells/Q:\n      mCastTime: 0.25\n";
+    let p = classify_mod(&loaded(vec![], Some(champ_gd)), Some(&gi), &[]).unwrap();
+    assert_eq!(p.parts, vec![PartKind::UiGameData]);
+    assert_eq!(p.modules.len(), 1);
+    assert_eq!(p.modules[0].target_hash, xxh64(champ_bin.as_bytes(), 0));
+
+    let map_gd = "version: 1\nmodules:\n- entries:\n    Maps/Map30/Root:\n      mValue: 1\n";
+    let pm = classify_mod(&loaded(vec![], Some(map_gd)), Some(&gi), &[]).unwrap();
+    assert_eq!(pm.parts, vec![PartKind::MapGameData]);
+    assert_eq!(pm.modules[0].target_hash, xxh64(map_bin.as_bytes(), 0));
+
+    // Excluded WADs are not searched by `bins_declaring`.
+    let err = classify_mod(&loaded(vec![], Some(map_gd)), Some(&gi), &["DATA/FINAL/Maps/Shipping/Map30.wad.client"])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("declared by no installed BIN"), "{err}");
+
+    // For the library only the name of the entry counts: nothing looks for it (this one does not exist).
+    let show = |entry: &str| {
+        let gd = format!("modules:\n- entries:\n    {entry}: {{mValue: 1}}\n");
+        let m = loaded(vec![], Some(&gd));
+        (parts_to_show(&m, Some(&gi)).parts, parts_to_show(&m, None).parts)
+    };
+    assert_eq!(show("Characters/Kayn/Spells/Gone"), (vec![PartKind::UiGameData], vec![]));
+    assert_eq!(show("Maps/Shipping/Map30/Gone").0, vec![PartKind::MapGameData]);
+    assert_eq!(show("Something/Else").0, vec![PartKind::Generic]);
+    std::fs::remove_dir_all(&root).ok();
 }

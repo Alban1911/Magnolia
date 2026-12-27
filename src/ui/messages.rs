@@ -110,7 +110,7 @@ pub(super) fn outdated(found: &Repairs, at_first: usize) -> Option<Outdated> {
         return None;
     }
     let left = found.left + found.missing;
-    let text = match left {
+    let mut text = match left {
         0 => "Made for an older patch. Magnolia repairs it each time it installs it: nothing to do.".to_string(),
         _ => format!(
             "Made for an older patch. Magnolia repairs what it can, but {left} part{} of it no longer work{}: an \
@@ -119,6 +119,11 @@ pub(super) fn outdated(found: &Repairs, at_first: usize) -> Option<Outdated> {
             if left == 1 { "s" } else { "" },
         ),
     };
+    match found.never_there {
+        0 => {}
+        1 => text += " It also names a file that was never in it: an effect may look incomplete.",
+        n => text += &format!(" It also names {n} files that were never in it: an effect may look incomplete."),
+    }
     Some(Outdated { repaired: left == 0, text })
 }
 

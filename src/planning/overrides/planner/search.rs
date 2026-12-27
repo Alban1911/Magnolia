@@ -9,7 +9,7 @@ use super::super::{label_of, FileKey, PlannedFile};
 use super::Planner;
 use crate::files::norm_path;
 use crate::formats::propbin::bnk_referenced_bank_ids;
-use crate::game::index::{scan_bin, StockBinRef};
+use crate::game::index::{fixed_spelling, format_label, scan_bin, StockBinRef};
 use crate::game::livecheck::is_boot_wad;
 use crate::packing::fit::PayloadKind;
 use anyhow::Result;
@@ -128,6 +128,7 @@ impl Search<'_, '_, '_> {
         for c in env.index.files_naming(&wads, &keys)? {
             self.note_fixed(&c);
         }
+        self.note_mod_fixed();
         let mut rewritten = self.pull_in(&bins)?;
         let files = self.p.plan.files.iter().enumerate();
         rewritten.extend(files.filter(|(_, f)| f.input.is_some() && f.is_bin()).map(|(j, _)| j));
@@ -146,6 +147,29 @@ impl Search<'_, '_, '_> {
             let keys = self.p.keys_of(f);
             if referrer_role(env, &f.wad_rel, &keys, &c.wad_rel, &label) != RefRole::Ignore {
                 self.named.fixed.entry(t).or_default().push(fixed_short(env, c, &keys));
+            }
+        }
+    }
+
+    /// Same for non-BIN files shipped by the mod itself (such as modified `.luaobj` scripts).
+    fn note_mod_fixed(&mut self) {
+        for (j, f) in self.p.plan.files.iter().enumerate() {
+            let Some(inp) = f.input else { continue };
+            let Some(refs) = self.p.fixed_names.get(&inp) else { continue };
+            let what = format_label(&f.data);
+            for k in refs {
+                let Some(targets) = self.owners.get(k) else { continue };
+                for &t in targets {
+                    if t == j {
+                        continue;
+                    }
+                    let keys = self.p.keys_of(&self.p.plan.files[t]);
+                    let desc = match fixed_spelling(&f.data, &keys) {
+                        Some(name) => format!("{} ({what}, as {name})", f.label),
+                        None => format!("{} ({what})", f.label),
+                    };
+                    self.named.fixed.entry(t).or_default().push(desc);
+                }
             }
         }
     }

@@ -14,7 +14,7 @@ use super::warnings::{kept_original_warning, shared_data_warning};
 use super::{shown, unique, FileKey, OverrideInput, OverridePlan, Placement, PlanEnv, PlannedFile};
 use crate::files::norm_path;
 use crate::formats::propbin::is_prop_like;
-use crate::game::index::bin_reference_hashes;
+use crate::game::index::{bin_reference_hashes, names_no_paths, scan_fixed};
 use crate::packing::fit::{bank_ref_growth, PayloadKind, PayloadSize};
 use crate::packing::pathsynth::{content_suffix, ref_suffix, MAX_BANK_STEM, MIN_BANK_STEM};
 use crate::packing::slotprep::raw_slot_ok;
@@ -37,6 +37,8 @@ struct Planner<'a, 'e> {
     content: Vec<u64>,
     /// Hashes each BIN of the mod may name (derived names included), by input.
     bin_names: HashMap<usize, Vec<u64>>,
+    /// Exact path hashes named by non-BIN files of the mod (such as compiled Lua scripts), by input.
+    fixed_names: HashMap<usize, Vec<u64>>,
     /// The mod's file (input) per stock WAD and path.
     mod_files: HashMap<FileKey, usize>,
     plan: OverridePlan<'a>,
@@ -56,6 +58,12 @@ pub fn plan<'a>(inputs: &[OverrideInput<'a>], env: &PlanEnv) -> Result<OverrideP
             .enumerate()
             .filter(|(_, i)| is_prop_like(i.data))
             .map(|(n, i)| (n, bin_reference_hashes(i.data).0))
+            .collect(),
+        fixed_names: inputs
+            .par_iter()
+            .enumerate()
+            .filter(|(_, i)| !is_prop_like(i.data) && !names_no_paths(&i.data[..i.data.len().min(8)]))
+            .filter_map(|(n, i)| Some((n, scan_fixed(i.data)?.exact)))
             .collect(),
         mod_files: HashMap::new(),
         plan: OverridePlan::default(),

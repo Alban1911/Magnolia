@@ -7,6 +7,7 @@
 //! Such links are taken out, and a skin BIN that asks for an object it does not load gets a link to the BIN
 //! of its champion that has the object now.
 
+use super::stock_file;
 use crate::formats::mod_reader::LoadedMod;
 use crate::formats::propbin::{decode_object, is_prop_like, object_hash, PropBin};
 use crate::formats::wad::path_hash;
@@ -72,7 +73,7 @@ fn remove_dead_links(loaded: &mut LoadedMod, index: &GameIndex) -> usize {
         if dead.is_empty() {
             return None;
         }
-        if let Some(stock) = read(index, path).and_then(|data| PropBin::parse(&data).ok()) {
+        if let Some(stock) = stock_file(index, path).and_then(|data| PropBin::parse(&data).ok()) {
             links_of(&stock).iter().for_each(|l| {
                 dead.remove(&path_hash(l));
             });
@@ -87,11 +88,6 @@ fn remove_dead_links(loaded: &mut LoadedMod, index: &GameIndex) -> usize {
     };
     let bins = loaded.entries.par_iter_mut().filter(|e| is_prop_like(&e.data));
     bins.filter_map(|e| clean(e.path_hash, &mut e.data)).sum()
-}
-
-/// A file of the game.
-fn read(index: &GameIndex, path: u64) -> Option<Vec<u8>> {
-    index.read_hash(index.owners_of(path).first()?, path).ok()?
 }
 
 /// A BIN as far as links go.
@@ -145,7 +141,7 @@ impl Champion {
         let mut stock: HashMap<u64, Arc<Bin>> = HashMap::new();
         let mut next: HashSet<u64> = of_wad.iter().copied().chain(own.values().flat_map(links)).collect();
         while !next.is_empty() {
-            let bins = next.par_iter().filter_map(|&h| Some((h, Arc::new(Bin::of_game(&read(index, h)?)?))));
+            let bins = next.par_iter().filter_map(|&h| Some((h, Arc::new(Bin::of_game(&stock_file(index, h)?)?))));
             let more: Vec<(u64, Arc<Bin>)> = bins.collect();
             next = more.iter().flat_map(|(_, bin)| links(bin)).collect();
             stock.extend(more);
@@ -198,7 +194,7 @@ impl Champion {
                 continue;
             }
             loaded.add(more);
-            let asked = || read(index, holder).map_or(Vec::new(), |data| asks_of(&data));
+            let asked = || stock_file(index, holder).map_or(Vec::new(), |data| asks_of(&data));
             loaded.asks.extend(self.bins[&holder].asks.get_or_init(asked));
             links.push(self.shared[&holder].clone());
         }
