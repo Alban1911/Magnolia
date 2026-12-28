@@ -7,6 +7,7 @@ use crate::apply::state::is_league_running;
 use crate::formats::mod_reader::load_mod;
 use crate::game::index::GameIndex;
 use crate::planning::classify::{category, parts_to_show, CATEGORIES};
+use crate::planning::prepare::rebase_unknown_wads;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -113,9 +114,12 @@ pub(super) fn add_mod(app: &SharedApp, path: &Path, copy: bool, enabled: bool) -
         bail!("only .fantome and .modpkg files are supported");
     }
 
-    let loaded = load_mod(path).with_context(|| format!("failed to parse {}", path.display()))?;
+    let mut loaded = load_mod(path).with_context(|| format!("failed to parse {}", path.display()))?;
     let game_dir = app.settings.lock().unwrap().game_dir.clone();
     let index = GameIndex::build(Path::new(&game_dir)).ok();
+    if let Some(ix) = index.as_ref() {
+        rebase_unknown_wads(&mut loaded, ix, &[]);
+    }
     let parts = parts_to_show(&loaded, index.as_ref());
     let champion = parts.champions().first().map(|c| c.to_string());
     let category = category(&loaded, &parts, index.as_ref()).to_string();

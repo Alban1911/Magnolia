@@ -14,7 +14,9 @@ use crate::formats::mod_reader::LoadedMod;
 use crate::planning::asset::DetectedSkinBin;
 use crate::planning::classify::{split_mod, ClaimEnv, ModSplit, PartKind};
 use crate::planning::own_shader::CustomShader;
-use crate::planning::prepare::{leave_out_small_copies, prepare_mod, repair_mod, Repairs, MAX_REDUCTION};
+use crate::planning::prepare::{
+    leave_out_small_copies, prepare_mod, rebase_unknown_wads, repair_mod, Repairs, MAX_REDUCTION,
+};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -101,10 +103,11 @@ impl OpenMod {
         let t0 = Instant::now();
         let content = desc.content_id();
         let (mut loaded, files) = join::read(desc)?;
+        let excluded: Vec<&str> = env.live.not_stock.iter().map(String::as_str).collect();
+        rebase_unknown_wads(&mut loaded, env.index, &excluded);
         let loose = loose_files(&loaded);
         let t1 = Instant::now();
         let small_copies = leave_out_small_copies(&mut loaded, env.index);
-        let excluded: Vec<&str> = env.live.not_stock.iter().map(String::as_str).collect();
         let repairs = repair_mod(&mut loaded, env.index, &excluded);
         let mut notes = prepare_mod(&mut loaded, env.index, desc.reduction);
         if !notes.is_empty() {

@@ -103,6 +103,9 @@ file, stops the installation.
 - **Files only scripts name.** Compiled Lua scripts name some icons, and nothing can be rewritten there. Such a texture
   stays at its own path: when it doesn't fit its slot, it is encoded again at the size of the game's own, with as little
   loss as needed.
+- **Custom-named WADs.** Some `.fantome` mods name their WAD folders after the mod (such as `VO.wad.client` or a
+  creator-tagged name) instead of the game's own WAD. Magnolia matches any unrecognized WAD folder to the installed WAD
+  with the most overlapping file paths in memory, without changing the mod file.
 - **Copies in map WADs.** Map WADs hold copies of champion files. They are changed together.
 - **Edited BINs.** When a `game_data.yaml` edits a map BIN that also names a file that moves, the edited BIN is treated like
   a file of the mod.

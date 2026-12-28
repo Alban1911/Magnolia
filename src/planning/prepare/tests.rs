@@ -896,3 +896,89 @@ fn entries_find_the_spells_that_moved() {
     assert_eq!(m.game_data_yaml, Some(gone), "refused when it is read");
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn rebase_unknown_wads_maps_custom_and_vo_wads_and_respects_exclusions() {
+    let root = tmp_root("prepare_rebase");
+    let dat = |s: u32| noise(b"LOOS", 256, s);
+    let vo_en = "assets/sounds/wwise2016/vo/en_us/characters/ahri/skins/base/ahri_base_vo_audio.wpk";
+    let vo_ko = "assets/sounds/wwise2016/vo/ko_kr/characters/ahri/skins/base/ahri_base_vo_audio.wpk";
+    fake_install(
+        &root,
+        &[
+            (AHRI, vec![("a/skin.tex", 3, dat(1)), ("a/shared.tex", 3, dat(2))]),
+            (AHRI_FR, vec![(vo_en, 0, dat(3))]),
+            ("DATA/FINAL/Maps/Shipping/Map11.wad.client", vec![("levels/map11/rock.dat", 3, dat(4))]),
+            ("DATA/FINAL/Maps/Shipping/Map22.wad.client", vec![("a/shared.tex", 3, dat(2))]),
+            ("DATA/FINAL/UI.wad.client", vec![("assets/ux/icon.tex", 3, dat(5))]),
+            ("DATA/FINAL/Champions/Zed.wad.client", vec![("z/a.tex", 3, dat(6)), ("z/b.tex", 3, dat(7))]),
+        ],
+    );
+    let index = GameIndex::build(&root).unwrap();
+
+    // Custom champion WAD + custom VO WAD (using foreign locale path) + junk files.
+    let mut m = loaded_mod(vec![
+        entry("ahri_2018_by_author.wad.client", "a/skin.tex", &dat(10)),
+        entry("ahri_2018_by_author.wad.client", "a/new_custom.tex", &dat(11)),
+        entry("vo.wad.client", vo_ko, &dat(12)),
+        // Must NOT be rebased: foreign locale of installed UI WAD.
+        entry("ui.ja_jp.wad.client", "a/skin.tex", &dat(13)),
+        // Must NOT be rebased: numbered map WAD from another/removed map.
+        entry("map21levels.wad.client", "levels/map11/rock.dat", &dat(14)),
+        // Must NOT be rebased: 0 stock overlap.
+        entry("brand_new_stuff.wad.client", "custom/only.tex", &dat(15)),
+    ]);
+    rebase_unknown_wads(&mut m, &index, &[]);
+    let wads: Vec<&str> = m.entries.iter().map(|e| e.wad.as_str()).collect();
+    assert_eq!(
+        wads,
+        [
+            "ahri.wad.client",
+            "ahri.wad.client",
+            "ahri.fr_fr.wad.client",
+            "ui.ja_jp.wad.client",
+            "map21levels.wad.client",
+            "brand_new_stuff.wad.client",
+        ]
+    );
+
+    // Non-TFT tie-break: a file shared between Ahri and Map22 (TFT) rebases to Ahri.
+    let mut tie = loaded_mod(vec![entry("my_pack.wad.client", "a/shared.tex", &dat(20))]);
+    rebase_unknown_wads(&mut tie, &index, &[]);
+    assert_eq!(tie.entries[0].wad, "ahri.wad.client");
+
+    // Excluded WAD is skipped during voting.
+    let mut ex = loaded_mod(vec![entry("my_pack.wad.client", "a/skin.tex", &dat(21))]);
+    rebase_unknown_wads(&mut ex, &index, &[AHRI]);
+    assert_eq!(ex.entries[0].wad, "my_pack.wad.client");
+
+    // Multi-WAD mega folder (< 50% dominance across 3 WADs) is NOT collapsed into one WAD.
+    let mut mega = loaded_mod(vec![
+        entry("_raw.wad.client", "a/skin.tex", &dat(30)),
+        entry("_raw.wad.client", "z/a.tex", &dat(31)),
+        entry("_raw.wad.client", "assets/ux/icon.tex", &dat(32)),
+    ]);
+    rebase_unknown_wads(&mut mega, &index, &[]);
+    assert!(mega.entries.iter().all(|e| e.wad == "_raw.wad.client"));
+
+    // Collision safety with an explicit target WAD: identical bytes deduplicate; differing bytes
+    // keep the explicit entry and do not create a duplicate `(wad, path_hash)`.
+    let same = dat(41);
+    let diff = dat(43);
+    assert_ne!(same, diff);
+    let mut col = loaded_mod(vec![
+        entry("ahri.wad.client", "a/skin.tex", &same),
+        entry("ahri.wad.client", "a/shared.tex", &same),
+        entry("ahri_extra.wad.client", "a/skin.tex", &same),
+        entry("ahri_extra.wad.client", "a/shared.tex", &diff),
+        entry("ahri_extra.wad.client", "a/brand_new.tex", &same),
+    ]);
+    rebase_unknown_wads(&mut col, &index, &[]);
+    assert_eq!(col.entries.len(), 4, "identical duplicate dropped");
+    let keys: HashSet<(&str, u64)> = col.entries.iter().map(|e| (e.wad.as_str(), e.path_hash)).collect();
+    assert_eq!(keys.len(), col.entries.len(), "no duplicate (wad, path_hash) keys");
+    assert!(col.entries.iter().any(|e| e.wad == "ahri.wad.client" && e.path_hash == path_hash("a/brand_new.tex")));
+    assert!(col.entries.iter().any(|e| e.wad == "ahri_extra.wad.client" && e.path_hash == path_hash("a/shared.tex")));
+
+    std::fs::remove_dir_all(&root).ok();
+}

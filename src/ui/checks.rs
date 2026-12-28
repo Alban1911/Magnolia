@@ -22,7 +22,7 @@ use std::thread;
 
 /// Version of what `conditions_cache.json` holds, part of every key in it. Raise it when planning records
 /// something else about a mod without a new version of the package: every mod is then looked at again.
-const CONDITIONS_CACHE_VERSION: u32 = 25;
+const CONDITIONS_CACHE_VERSION: u32 = 26;
 
 /// What looking at a mod told, remembered between starts.
 #[derive(Debug, Clone, Serialize, Deserialize)]

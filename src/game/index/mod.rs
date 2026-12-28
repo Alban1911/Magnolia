@@ -157,7 +157,7 @@ impl GameIndex {
         &self.wads
     }
 
-    fn id_of(&self, wad: &str) -> Option<u16> {
+    pub(crate) fn id_of(&self, wad: &str) -> Option<u16> {
         let n = norm_path(wad);
         if let Some(&id) = self.by_rel.get(&n) {
             return Some(id);

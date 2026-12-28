@@ -1,6 +1,6 @@
 //! What happens to a mod's files between loading the archive and planning it.
 //!
-//! [`leave_out_small_copies`], [`repair_mod`] and [`prepare_mod`] run on the freshly loaded mod each time it is
+//! [`rebase_unknown_wads`], [`leave_out_small_copies`], [`repair_mod`] and [`prepare_mod`] run on the freshly loaded mod each time it is
 //! opened (`stack_solver::open`), with the same `reduction`, so conditions and apply always see the same bytes.
 //! They must be pure functions of the mod, the stock install and `reduction`.
 //!
@@ -46,11 +46,13 @@ mod links;
 mod missing;
 mod outdated;
 mod pixels;
+mod rebase;
 mod reduce;
 mod renamed;
 mod share;
 
 pub use copies::leave_out_small_copies;
+pub use rebase::rebase_unknown_wads;
 pub use reduce::MAX_REDUCTION;
 
 /// What [`repair_mod`] found.
