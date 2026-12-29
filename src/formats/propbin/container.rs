@@ -296,6 +296,28 @@ pub fn build_stub_bin(link: &str) -> Vec<u8> {
     PropBin { dependencies: vec![link.as_bytes().to_vec()], ..Default::default() }.to_bytes()
 }
 
+/// The smallest file of `len` bytes that loads another BIN, for a slot with no room for [`build_stub_bin`]:
+/// one empty object (the game drops a BIN that has none, and its links with it), then zeros. The game reads
+/// no further than the last object, and zeros take less room once compressed than padding objects do. The
+/// object is always 1, the name that compresses best; nothing asks for it. `None` when `len` is too short.
+pub fn build_small_stub_bin(link: &str, len: usize) -> Option<Vec<u8>> {
+    let mut object = 1u32.to_le_bytes().to_vec();
+    object.extend(0u16.to_le_bytes());
+    let mut out = PropBin {
+        version: PROP_VERSION,
+        dependencies: vec![link.as_bytes().to_vec()],
+        classes: vec![super::pad::DUMMY_CLASS_HASH],
+        objects: vec![object],
+        ..Default::default()
+    }
+    .to_bytes();
+    if out.len() > len {
+        return None;
+    }
+    out.resize(len, 0);
+    Some(out)
+}
+
 /// The same for a slot that holds a `PTCH` override BIN: the game reads nothing else there ("Data
 /// Override - Incorrect Format").
 pub fn build_ptch_stub_bin(link: &str) -> Vec<u8> {

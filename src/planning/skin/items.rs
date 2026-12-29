@@ -183,6 +183,7 @@ fn pull_referencing_banks(
                                 raw_allowed,
                                 label: w.label,
                                 refs_rewritten: 0,
+                                short_link: false,
                                 bank_growth: Some((g, shrink)),
                                 stock_key: Some((w.wad_rel, h)),
                             });
@@ -256,6 +257,7 @@ fn pull_referencing_banks(
                     raw_allowed,
                     label,
                     refs_rewritten: 0,
+                    short_link: false,
                     bank_growth: (g.occurrences > 0).then_some((g, shrink)),
                     stock_key: Some((bank.wad_rel, h)),
                 });
@@ -368,6 +370,7 @@ fn sort_files(input: &PlanInput, facts: &[Compared]) -> Sorted {
             raw_allowed: raw_slot_ok(data, f.path.as_deref()),
             label,
             refs_rewritten: 0,
+            short_link: false,
             bank_growth: None,
             stock_key: None,
         });

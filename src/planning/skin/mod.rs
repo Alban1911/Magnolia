@@ -11,23 +11,23 @@
 //!    share one slot.
 //!
 //! A BIN (mod or rewritten stock) is itself written in place when it fits its own stock slot; otherwise
-//! it is hosted in a container slot and its stock slot gets a one-dependency stub ([`build_stub_bin`])
+//! it is hosted in a container slot and its stock slot gets a one-dependency stub (`packing::stub`)
 //! linking a synthesized `.bin` path, so nothing that references it changes. The skin BIN of a companion
-//! whose slot has no room for even a stub is loaded another way (`around`).
+//! whose slot has no room for even the small stub is loaded another way (`around`).
 //!
 //! Where the containers are mounted is not this module's business: [`SkinItems`] is what the skin
 //! writes whatever the containers, and [`SkinItems::plan_in`] places it in the slots of a
 //! [`PoolView`], which the stack solver reserved in the containers the whole stack shares.
 
 use crate::formats::mod_reader::LoadedMod;
-use crate::formats::propbin::{build_stub_bin, is_prop_like};
+use crate::formats::propbin::is_prop_like;
 use crate::formats::wad::TocEntry;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::LiveEnv;
 use crate::packing::fit::{self, bin_growth_upper_bound, PayloadSize, SlotDims};
 use crate::packing::pack::PackItem;
 use crate::packing::pathsynth::{content_suffix, ref_suffix, RedirectJob, SlotRedirects, MAX_SYNTH_LEN};
-use crate::packing::slotprep::{aligns, raw_slot_ok};
+use crate::packing::slotprep::raw_slot_ok;
 use crate::planning::asset::{unhandled_message, BinRefsInfo, SkinAnalysis, SkinFile, StockSlot};
 use crate::planning::overrides::{kept_original_warning, relocation_referrers_many, PlanEnv, RelocationReferrers};
 use crate::planning::own_shader::ShaderHosts;

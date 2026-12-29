@@ -10,6 +10,8 @@ use crate::formats::propbin::{fnv1a_32, is_prop_like, object_hash, PropBin, KIND
 use crate::formats::wad;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::{test_support::register_catalog, ContainerStore};
+use crate::packing::pathsynth::has_short_link;
+use crate::packing::stub::needs_short_link;
 use crate::planning::asset::{detect_skin_bins_with, skin_claim, tests::skin_bin, BinRefsInfo};
 use crate::planning::classify::{classify_mod, split_mod, ClaimEnv, PartKind};
 use crate::planning::overrides::test_support::noise;
@@ -680,6 +682,61 @@ fn a_companion_without_room_for_a_stub_is_loaded_around_its_stock_bin() {
         assert_eq!(links[0], PET_ROOT.as_bytes());
         assert!(links[1].starts_with(b"assets/magnolia/"), "names the new place of the file");
     }
+}
+
+/// The skin BIN of a companion whose stock slot only has room for the small stub (365 bytes, 262
+/// compressed) goes to a slot with a short link, and the stub in its place links there.
+#[test]
+fn a_companion_with_little_room_gets_a_small_stub() {
+    const PET: &str = "data/characters/testchamppet/skins/skin0.bin";
+    const SHORT: &str = "abcdefghij.bin";
+    // One object with a string that hardly compresses, for the size of the slot.
+    let text = [noise(b"", 175, 5), vec![b' '; 100]].concat();
+    let object = [&7u32.to_le_bytes()[..], &[1, 0], &[0xAA; 4], &[KIND_STRING], &[19, 1], &text].concat();
+    let stock = PropBin {
+        dependencies: vec![b"DATA/Characters/Testchamppet/Testchamppet.bin".to_vec()],
+        classes: vec![0x77],
+        objects: vec![object],
+        ..Default::default()
+    }
+    .to_bytes();
+    let root = fake_install_with("small_stub", vec![(PET, stock.clone())]);
+    let index = GameIndex::build(&root).unwrap();
+    let mut m = test_mod(SKIN0);
+    m.entries.push(own(PET, char_bin("Testchamppet", 0)));
+    // Only one slot has a short link, and it is a worse fit than others: it is taken for its name.
+    let mut without = test_catalog();
+    without.wads[0].slots.retain(|s| !has_short_link(s.hash().unwrap()));
+    without.wads[0].id = "skin-test-no-short".into();
+    let mut catalog = without.clone();
+    catalog.wads[0].id = "skin-test-short".into();
+    let slot = ContainerSlot { h: format!("{:016x}", wad::path_hash(SHORT)), ..catalog.wads[0].slots[0].clone() };
+    catalog.wads[0].slots.push(ContainerSlot { p: SHORT.into(), ..slot });
+    register_catalog(&catalog);
+    let env = StackEnv::new(&index, &catalog, "fr_FR");
+    let loaded = skin_of(&m, &index);
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let view = view_of(&part, &env).unwrap();
+    part.plan(&view).expect("passes the checks before a write");
+    let plan = part.place(&view).unwrap();
+    let w = write_of(&plan.stock_writes, PET).expect("a stub in the pet's slot");
+    assert!(needs_short_link(&w.entry, &stock, PET).unwrap(), "{:?}", w.entry);
+    let (kind, stub) = (w.kind, w.payload.bytes(part.loaded).to_vec());
+    assert_eq!((kind, stub.len()), (WriteKind::Stub, w.entry.usz as usize));
+    let fill = plan.fills.iter().find(|f| f.slot_hash == wad::path_hash(SHORT)).expect("the slot with a short link");
+    assert_eq!(PropBin::parse(&stub).unwrap().dependencies, [fill.ref_path.as_bytes()]);
+    assert_eq!((fill.ref_path.len(), wad::path_hash(&fill.ref_path)), (SHORT.len(), fill.slot_hash));
+    let pet = fnv1a_32("characters/testchamppet/skins/skin0");
+    assert!(objects_of(fill.payload.bytes(part.loaded)).contains(&pet));
+    // The champion's own skin BIN needs no trick.
+    let owner = write_of(&plan.stock_writes, SKIN0).unwrap().payload.bytes(part.loaded);
+    assert!(PropBin::parse(owner).unwrap().dependencies.iter().all(|d| d != PET.as_bytes()));
+
+    // Without such a slot the mod is refused, before anything is written.
+    register_catalog(&without);
+    let env = StackEnv::new(&index, &without, "fr_FR");
+    assert!(view_of(&part, &env).is_err());
+    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A skin mod relocating a VO bank whose ID an untouched stock SFX bank references pulls in that

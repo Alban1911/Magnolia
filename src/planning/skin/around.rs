@@ -1,4 +1,5 @@
-//! Skin BINs of companions whose stock slot is too small even for a stub (Jinx's trap: 262 bytes).
+//! Skin BINs of companions whose stock slot is too small even for the small stub of `packing::stub` (241 to
+//! 261 bytes compressed, for instance; none in 16.24).
 //!
 //! The stock BIN stays as it is. The champion's skin BIN with the same skin id links three more BINs, last
 //! and in this order: the new version, the stock BIN, the new version again under another path. The game
@@ -10,19 +11,9 @@ use super::*;
 use crate::formats::propbin::{path_strings, PropBin};
 use crate::formats::wad::path_hash;
 use crate::packing::pathsynth::RefPaths;
+use crate::packing::stub::{needs_short_link, stub_for, takes_stub, PROP_BIN as SKIN_BIN};
 use crate::planning::asset::{characters_in, skin_bin_path, MAX_PROBED_SKIN_ID};
 use std::collections::BTreeSet;
-
-/// Whether the stock slot `own`, prepared as `slot_path`, can hold `stub`.
-pub(super) fn takes_stub(stub: &[u8], own: &StockSlot, slot_path: &str) -> Result<(), fit::NoFit> {
-    let dims = SlotDims::from(&own.entry);
-    match fit::fit(&PayloadSize::measure(stub), dims) {
-        Ok(_) => Ok(()),
-        // The estimate is pessimistic and there is one slot: the real aligner decides.
-        Err(fit::NoFit::CompressedTooLarge { .. }) if aligns(stub, dims, own.entry.path_hash, slot_path) => Ok(()),
-        Err(e) => Err(e),
-    }
-}
 
 /// Load around their stock version the BINs of `bins` that must change but that neither their slot nor a
 /// stub can take (see the module docs). `targets`: the files that move. A BIN this is not known to work
@@ -56,11 +47,12 @@ pub(super) fn load_around(input: &PlanInput, bins: &mut Vec<BinJob>, targets: &H
 /// stub there.
 fn is_stuck(input: &PlanInput, job: &BinJob, targets: &HashSet<u64>) -> Result<bool> {
     let Some(own) = job.own.as_ref().filter(|own| own.wad_rel == input.an.champ_wad_rel) else { return Ok(false) };
-    let stub = build_stub_bin(&RefPaths::StandIn.get(job.path_hash, ".bin")?);
-    if takes_stub(&stub, own, &input.label(job.path_hash)).is_ok() {
+    let data = job.data.bytes(input.loaded);
+    let (entry, slot_path) = (&own.entry, input.label(job.path_hash));
+    let usual = stub_for(&RefPaths::StandIn.get(job.path_hash, ".bin")?, entry, SKIN_BIN);
+    if takes_stub(&usual, entry, &slot_path).is_ok() || needs_short_link(entry, SKIN_BIN, &slot_path)? {
         return Ok(false);
     }
-    let data = job.data.bytes(input.loaded);
     Ok(BinRefsInfo::of(data).hashes().iter().any(|h| targets.contains(h))
         || !(input.index.readers().holds(&own.wad_rel, &own.entry, data)
             || fit::fit_slot(data, SlotDims::from(&own.entry)).is_ok()))

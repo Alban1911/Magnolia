@@ -3,6 +3,7 @@
 use super::{takes, ItemSize, Layouts, PoolLayout, PoolPart, PoolRules, Shortage};
 use crate::catalog::{Catalog, ContainerSlot, ContainerWad};
 use crate::packing::fit::{PayloadSize, SlotDims};
+use crate::packing::pathsynth::has_short_link;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -31,34 +32,57 @@ pub(super) struct Cont {
     score: Vec<u32>,
     /// Bit -> path hash.
     hash: Vec<u64>,
-    /// Distinct item size -> slots that take it.
+    /// Distinct [`Need`] -> slots that take it.
     fits: Vec<Bits>,
     /// Size of its WAD.
     pub(super) bytes: u64,
 }
 
+/// Type, unpacked and stored size of a slot, and whether it is known to have a short link.
+type Kind = (u8, u64, u64, bool);
+
+/// What decides which slots take an item, and how many items share it.
+struct Need {
+    size: PayloadSize,
+    raw_allowed: bool,
+    short_link: bool,
+    items: u32,
+}
+
+impl Need {
+    fn takes(&self, dims: SlotDims) -> bool {
+        takes(&self.size, self.raw_allowed, dims)
+    }
+}
+
 impl Cont {
-    fn new(slots: &[ContainerSlot], sizes: &[(PayloadSize, bool, u32)], bytes: u64) -> Cont {
+    fn new(slots: &[ContainerSlot], needs: &[Need], bytes: u64) -> Cont {
+        // Looked for only where it matters: most stacks need no short link.
+        let short: Vec<&Need> = needs.iter().filter(|n| n.short_link).collect();
+        let is_short = |s: &ContainerSlot| {
+            short.iter().any(|n| n.takes(SlotDims::from(s))) && s.hash().is_some_and(has_short_link)
+        };
+        let is_short: Vec<bool> = slots.par_iter().map(is_short).collect();
         // Slots of one container often repeat: one fit per distinct size.
-        let mut dims: HashMap<(u8, u64, u64), Vec<usize>> = HashMap::new();
+        let mut dims: HashMap<Kind, Vec<usize>> = HashMap::new();
         for (i, s) in slots.iter().enumerate() {
             if (s.t == 0 || s.t == 3) && s.hash().is_some() {
-                dims.entry((s.t, s.u, s.c)).or_default().push(i);
+                dims.entry((s.t, s.u, s.c, is_short[i])).or_default().push(i);
             }
         }
-        let mut dims: Vec<((u8, u64, u64), Vec<usize>)> = dims.into_iter().collect();
+        let mut dims: Vec<(Kind, Vec<usize>)> = dims.into_iter().collect();
         dims.sort_unstable();
-        let ok: Vec<Vec<bool>> = sizes
+        let ok: Vec<Vec<bool>> = needs
             .par_iter()
-            .map(|(size, raw, _)| {
+            .map(|n| {
                 dims.iter()
-                    .map(|((typ, usz, csz), _)| takes(size, *raw, SlotDims { typ: *typ, usz: *usz, csz: *csz }))
+                    .map(|&((typ, usz, csz, short), _)| (short || !n.short_link) && n.takes(SlotDims { typ, usz, csz }))
                     .collect()
             })
             .collect();
         let mut order: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
-        for (d, ((_, u, c), members)) in dims.iter().enumerate() {
-            let score: u32 = sizes.iter().zip(&ok).filter(|(_, ok)| ok[d]).map(|((_, _, n), _)| *n).sum();
+        for (d, ((_, u, c, _), members)) in dims.iter().enumerate() {
+            let score: u32 = needs.iter().zip(&ok).filter(|(_, ok)| ok[d]).map(|(n, _)| n.items).sum();
             order.extend(members.iter().map(|&s| (score, *u, *c, s, d)));
         }
         order.sort_unstable();
@@ -88,7 +112,7 @@ impl Cont {
 struct ItemRef {
     part: usize,
     idx: usize,
-    /// Index into the distinct sizes.
+    /// Index into the distinct [`Need`]s.
     size: usize,
     raw_len: u64,
     mounts: u8,
@@ -141,15 +165,16 @@ pub struct PoolSolver<'a> {
 impl<'a> PoolSolver<'a> {
     pub fn new(catalog: &'a Catalog, rules: &'a dyn PoolRules, parts: &'a [PoolPart<'a>]) -> Self {
         let mut items = Vec::new();
-        let mut sizes: Vec<(PayloadSize, bool, u32)> = Vec::new();
-        let mut known: HashMap<(ItemSize, bool), usize> = HashMap::new();
+        let mut needs: Vec<Need> = Vec::new();
+        let mut known: HashMap<(ItemSize, bool, bool), usize> = HashMap::new();
         for (p, part) in parts.iter().enumerate() {
             for (i, it) in part.items.iter().enumerate() {
-                let size = *known.entry((it.size, it.raw_allowed)).or_insert_with(|| {
-                    sizes.push((it.size.into(), it.raw_allowed, 0));
-                    sizes.len() - 1
+                let size = *known.entry((it.size, it.raw_allowed, it.short_link)).or_insert_with(|| {
+                    let (raw_allowed, short_link) = (it.raw_allowed, it.short_link);
+                    needs.push(Need { size: it.size.into(), raw_allowed, short_link, items: 0 });
+                    needs.len() - 1
                 });
-                sizes[size].2 += 1;
+                needs[size].items += 1;
                 items.push(ItemRef {
                     part: p,
                     idx: i,
@@ -165,7 +190,7 @@ impl<'a> PoolSolver<'a> {
         let conts: Vec<Cont> = if items.is_empty() {
             Vec::new()
         } else {
-            wads.par_iter().map(|w| Cont::new(&w.slots, &sizes, w.size_bytes)).collect()
+            wads.par_iter().map(|w| Cont::new(&w.slots, &needs, w.size_bytes)).collect()
         };
         let mounts = rules.mounts();
         let free: Vec<Vec<Option<Bits>>> = (0..conts.len())

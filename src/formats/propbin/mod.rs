@@ -26,7 +26,8 @@ pub use bank::{
     BankTarget,
 };
 pub use container::{
-    build_ptch_stub_bin, build_stub_bin, build_stub_bin_for, declared_object_hashes, BinPatch, PropBin,
+    build_ptch_stub_bin, build_small_stub_bin, build_stub_bin, build_stub_bin_for, declared_object_hashes, BinPatch,
+    PropBin,
 };
 pub use pad::{pad_prop_exact, DUMMY_OVERHEAD, DUMMY_STRING_MAX};
 pub use rewrite::{extract_all_file_hashes, path_strings, texture_path_variants};

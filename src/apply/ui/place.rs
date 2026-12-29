@@ -6,7 +6,6 @@ use super::{owner_list, BinUnit, FileUnit, Owner};
 use crate::apply::pool_key;
 use crate::files::norm_path;
 use crate::formats::gamedata::list_lines;
-use crate::formats::propbin::build_stub_bin_for;
 use crate::formats::wad::TocEntry;
 use crate::game::livecheck::is_boot_wad;
 use crate::packing::fit::{
@@ -14,8 +13,9 @@ use crate::packing::fit::{
     TIGHT_LEVEL,
 };
 use crate::packing::pack::PackItem;
-use crate::packing::pathsynth::{content_suffix, RedirectJob, SlotRedirects, MAX_SYNTH_LEN};
+use crate::packing::pathsynth::{content_suffix, short_link, RedirectJob, SlotRedirects, MAX_SYNTH_LEN};
 use crate::packing::slotprep::{aligns, raw_slot_ok};
+use crate::packing::stub::{needs_short_link, stub_for};
 use crate::planning::overrides::{bank_id_map, with_bank_refs};
 use crate::planning::stack_solver::pool::{PoolItem, SizeRefusal};
 use crate::planning::stack_solver::view::PoolView;
@@ -307,33 +307,41 @@ fn fill_slots<'x, 'a>(
     };
     let bin_sizes: Vec<PayloadSize> = bins.par_iter().map(|b| grown(&b.bytes, b.size)).collect();
     let path_of = |u: &FileUnit| u.label.contains('/').then(|| u.label.clone());
-    // What needs a slot, with its size and whether an uncompressed slot can take it.
-    let mut items: Vec<(Item, PayloadSize, bool)> = relocated
+    // What needs a slot, with its size, whether an uncompressed slot can take it and whether the slot must
+    // have a short link (`PackItem::short_link`).
+    let mut items: Vec<(Item, PayloadSize, bool, bool)> = relocated
         .iter()
         .map(|f| match &f.bin {
-            Some((bytes, size)) => (Item::File(f), grown(bytes, *size), false),
-            None => (Item::File(f), f.unit.size, raw_slot_ok(&f.unit.data, path_of(f.unit).as_deref())),
+            Some((bytes, size)) => (Item::File(f), grown(bytes, *size), false, false),
+            None => (Item::File(f), f.unit.size, raw_slot_ok(&f.unit.data, path_of(f.unit).as_deref()), false),
         })
         .collect();
     for (b, size) in bins.iter().zip(bin_sizes) {
         if b.fits(&size) {
             out.in_place.push(b);
         } else {
-            items.push((Item::Bin(b), size, false));
+            let mut short = false;
+            for (_, e) in owners_for(b.unit, true)? {
+                short |= needs_short_link(e, &b.unit.bytes, &b.unit.label)?;
+            }
+            items.push((Item::Bin(b), size, false, short));
         }
     }
     let packed: Vec<(u64, PackItem)> = items
         .iter()
-        .map(|&(item, size, raw_allowed)| (item.pool_key(), PackItem { key: 0, size, prefer_raw: false, raw_allowed }))
+        .map(|&(item, size, raw_allowed, short_link)| {
+            (item.pool_key(), PackItem { key: 0, size, prefer_raw: false, raw_allowed, short_link })
+        })
         .collect();
     out.items = items
         .iter()
-        .map(|&(item, size, raw_allowed)| PoolItem {
+        .map(|&(item, size, raw_allowed, short_link)| PoolItem {
             key: item.pool_key(),
             label: item.label().to_string(),
             size: size.into(),
             raw_allowed,
             splittable: false,
+            short_link,
         })
         .collect();
 
@@ -352,14 +360,18 @@ fn fill_slots<'x, 'a>(
     let placed: Vec<(Item, usize)> = items.iter().zip(at).map(|((item, ..), k)| (*item, k.expect("placed"))).collect();
     let mut jobs: Vec<RedirectJob> = Vec::new();
     let mut bin_slots: Vec<(u64, String)> = Vec::new();
-    for (item, k) in &placed {
+    let mut short_paths: HashMap<u64, String> = HashMap::new();
+    for ((item, k), (.., short)) in placed.iter().zip(&items) {
         let slot_hash = view.slot_hash(*k);
         match item {
             Item::File(f) => {
                 let default_suffix = if f.bin.is_some() { ".bin".to_string() } else { content_suffix(&f.unit.data) };
                 jobs.push(RedirectJob { keys: vec![(f.unit.hash, path_of(f.unit))], slot_hash, default_suffix });
             }
-            Item::Bin(_) => bin_slots.push((slot_hash, ".bin".to_string())),
+            Item::Bin(_) => match short_link(slot_hash).filter(|_| *short) {
+                Some(link) => drop(short_paths.insert(slot_hash, link)),
+                None => bin_slots.push((slot_hash, ".bin".to_string())),
+            },
         }
     }
     let bin_paths = view.paths().get_all(&bin_slots)?;
@@ -377,7 +389,11 @@ fn fill_slots<'x, 'a>(
                     let path = redirects.map.get(&f.unit.hash).ok_or_else(|| anyhow!("no redirect for {label}"))?;
                     (path.clone(), &f.unit.data, f.bin.is_some())
                 }
-                Item::Bin(b) => (bin_paths[&(slot_hash, ".bin".to_string())].clone(), &b.unit.bytes, true),
+                Item::Bin(b) => {
+                    let path =
+                        short_paths.get(&slot_hash).unwrap_or_else(|| &bin_paths[&(slot_hash, ".bin".to_string())]);
+                    (path.clone(), &b.unit.bytes, true)
+                }
             };
             let data = if is_bin {
                 let data = redirects.rewrite(source)?.0;
@@ -406,15 +422,15 @@ fn fill_slots<'x, 'a>(
 
 /// The writes that make every WAD holding `unit` lead to its copy at `host`.
 fn stubs_for(unit: &BinUnit, host: &str) -> Result<Vec<StockWrite>> {
-    let stub = build_stub_bin_for(host, &unit.bytes);
     owners_for(unit, true)?
         .into_iter()
         .map(|(rel, e)| {
+            let stub = stub_for(host, e, &unit.bytes);
             verify_fit(&stub, SlotDims::from(e), e.path_hash, host, &format!("stub for {}", unit.label), rel)?;
             Ok(StockWrite {
                 wad_rel: rel.clone(),
                 entry: *e,
-                data: stub.clone(),
+                data: stub,
                 kind: PayloadKind::Prop,
                 what: WriteKind::Stub,
                 link: host.to_string(),

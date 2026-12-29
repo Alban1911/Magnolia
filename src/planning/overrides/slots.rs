@@ -10,10 +10,11 @@ use crate::formats::propbin::{build_stub_bin, BankTarget, DUMMY_OVERHEAD};
 use crate::formats::wad::{self, TocEntry};
 use crate::game::index::bin_reference_hashes;
 use crate::game::livecheck::is_boot_wad;
-use crate::packing::fit::{fit, may_fit_tighter, BinGrowth, NoFit, PayloadSize, SlotDims, MAX_LEVEL, TIGHT_LEVEL};
+use crate::packing::fit::{fit, may_fit_tighter, BinGrowth, PayloadSize, SlotDims, MAX_LEVEL, TIGHT_LEVEL};
 use crate::packing::pack::{pack, PackItem, PackResult, Unfitted};
-use crate::packing::pathsynth::{RedirectJob, RefPaths, SlotRedirects, MAX_SUFFIX, MAX_SYNTH_LEN};
-use crate::packing::slotprep::{aligns, raw_slot_ok};
+use crate::packing::pathsynth::{short_link, RedirectJob, RefPaths, SlotRedirects, MAX_SUFFIX, MAX_SYNTH_LEN};
+use crate::packing::slotprep::raw_slot_ok;
+use crate::packing::stub::{needs_short_link, stub_for, takes_stub};
 use crate::planning::own_shader::rewrite_shader_object_paths;
 use anyhow::{bail, Result};
 use rayon::prelude::*;
@@ -151,13 +152,7 @@ fn stub_capacity(entry: &TocEntry) -> usize {
 }
 
 fn stub_fits(entry: &TocEntry, stub: &[u8]) -> bool {
-    let dims = SlotDims::from(entry);
-    match fit(&PayloadSize::measure(stub), dims) {
-        Ok(_) => true,
-        // The estimate is pessimistic and there is one slot: the real aligner decides.
-        Err(NoFit::CompressedTooLarge { .. }) => aligns(stub, dims, entry.path_hash, ""),
-        Err(_) => false,
-    }
+    takes_stub(stub, entry, "").is_ok()
 }
 
 /// `label`, the first of `n` files with the same content.
@@ -341,6 +336,7 @@ impl Assigner<'_> {
                         size: g.size,
                         prefer_raw: false,
                         raw_allowed: g.raw_allowed,
+                        short_link: false,
                     }),
                 }
             }
@@ -584,7 +580,14 @@ impl Assigner<'_> {
     /// Give the BINs `group`, whose final bytes are `bytes`, a container slot their stubs can link to.
     fn host(&mut self, group: &Hosted, bytes: &[u8]) -> Result<std::result::Result<(), AssignFailure>> {
         let label = &self.plan.files[group[0].0].label;
-        if !group.iter().all(|(_, entry)| stub_holds(entry, LINK_LEN)) {
+        // The usual stub, or the small one for the BINs whose slot has no room for it (then for all).
+        let mut short = false;
+        let mut takes_one = true;
+        for (i, entry) in group.iter().filter(|(_, entry)| !stub_holds(entry, LINK_LEN)) {
+            short = true;
+            takes_one &= needs_short_link(entry, &self.plan.files[*i].data, "")?;
+        }
+        if !takes_one {
             let cap = group.iter().map(|(_, entry)| stub_capacity(entry)).min().unwrap_or(0);
             bail!("UNHANDLED: BIN {label} must be hosted but its stock slot cannot hold a PROP stub with a {LINK_LEN}-character link (capacity {cap})");
         }
@@ -602,7 +605,7 @@ impl Assigner<'_> {
                     None => !self.taken.contains(&h) && !refused.contains(&h) && !self.reserved.contains(&h),
                 })
             };
-            let item = PackItem { key: 0, size, prefer_raw: false, raw_allowed };
+            let item = PackItem { key: 0, size, prefer_raw: false, raw_allowed, short_link: short };
             let r = pack(std::slice::from_ref(&item), &self.free, open);
             let Some(a) = r.assignments.into_iter().next() else {
                 if self.opts.tight {
@@ -620,9 +623,11 @@ impl Assigner<'_> {
                     reasons: vec![format!("{}: hosted BIN ({} B): {why}", with_twins(label, group.len()), bytes.len())],
                 }));
             };
-            let link = self.opts.paths.get(a.slot_hash, ".bin")?;
-            let stub = build_stub_bin(&link);
-            if !group.iter().all(|(_, entry)| stub_fits(entry, &stub)) {
+            let link = match short_link(a.slot_hash).filter(|_| short) {
+                Some(link) => link,
+                None => self.opts.paths.get(a.slot_hash, ".bin")?,
+            };
+            if !group.iter().all(|(i, entry)| stub_fits(entry, &stub_for(&link, entry, &self.plan.files[*i].data))) {
                 refused.insert(a.slot_hash);
                 own = None;
                 continue;

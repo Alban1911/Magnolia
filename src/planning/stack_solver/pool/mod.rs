@@ -117,6 +117,9 @@ pub struct PoolItem {
     /// places it whole when it can, and otherwise only checks that room for its parts is left.
     #[serde(default)]
     pub splittable: bool,
+    /// See [`PackItem::short_link`](crate::packing::pack::PackItem::short_link).
+    #[serde(default)]
+    pub short_link: bool,
 }
 
 /// Key of part `i` of a payload split in several (part 0 is the payload itself).

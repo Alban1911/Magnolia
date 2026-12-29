@@ -1,11 +1,12 @@
 //! Planning a skin in the slots of a view: placing its files, rewriting and hosting its BINs.
 
-use super::around::takes_stub;
 use super::host::{host_bins, Hosted};
 use super::split::with_chain_link;
 use super::*;
 use crate::files::norm_path;
 use crate::game::livecheck::{is_boot_wad, replaceable_mounts};
+use crate::packing::pathsynth::short_link;
+use crate::packing::stub::{needs_short_link, stub_for, takes_stub, PROP_BIN as SKIN_BIN};
 use crate::planning::league_wads;
 use crate::planning::own_shader::rewrite_shader_object_paths;
 use std::borrow::Cow;
@@ -51,7 +52,7 @@ impl SkinItems {
         let mut plan = Placing::new(self, input, fill, &items, &at)?;
         let hostless = plan.place_hostless()?;
         let (finals, writes) = plan.rewrite_bins()?;
-        let to_host = plan.write_in_place(writes);
+        let to_host = plan.write_in_place(writes)?;
         let mut hosted = plan.host(&to_host)?;
         plan.finish_hostless(&hostless, finals)?;
         hosted.extend(hostless.iter().map(|(_, p)| *p));
@@ -180,7 +181,7 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
     }
 
     /// Write the BINs that fit their stock slot in place; returns the others.
-    fn write_in_place(&mut self, writes: Vec<BinWrite<'p>>) -> Vec<(Item, &'p StockSlot)> {
+    fn write_in_place(&mut self, writes: Vec<BinWrite<'p>>) -> Result<Vec<(Item, &'p StockSlot)>> {
         // A BIN with a slot reserved for it, or to be split, was found not to fit its stock slot when
         // the part was planned in all slots: the slow levels are not tried again there.
         let view = self.fill.view;
@@ -221,10 +222,12 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
                 });
             } else {
                 let (size, label) = (size.expect("measured"), job.label.clone());
-                to_host.push((Item::bin(job.key(), job.path_hash, payload, size, label, bin.refs), own));
+                let short_link = needs_short_link(&own.entry, SKIN_BIN, &self.input.label(job.path_hash))?;
+                let item = Item::bin(job.key(), job.path_hash, payload, size, label, bin.refs);
+                to_host.push((Item { short_link, ..item }, own));
             }
         }
-        to_host
+        Ok(to_host)
     }
 
     /// Host BINs in container slots, each with a stub in its stock slot. Returns where they are.
@@ -242,6 +245,11 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
         let paths = self.fill.view.paths().get_all(&want)?;
         for (&p, key) in at.iter().zip(&want) {
             self.fill.fills[p].ref_path = paths[key].clone();
+        }
+        for ((it, _), parts) in to_host.iter().zip(&groups).filter(|((it, _), _)| it.short_link) {
+            let first = &mut self.fill.fills[parts[0]];
+            first.ref_path =
+                short_link(first.slot_hash).with_context(|| format!("no short link to the slot of {}", it.label))?;
         }
         for ((it, own), parts) in to_host.iter().zip(&groups) {
             let links = self.chain(it, parts)?;
@@ -273,9 +281,9 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
     /// The stub for the stock slot `own` of a hosted BIN: it links the first of `links`, the head of the
     /// chain.
     fn stub(&self, it: &Item, own: &StockSlot, links: &[String]) -> Result<StockWrite> {
-        let stub = build_stub_bin(&links[0]);
+        let stub = stub_for(&links[0], &own.entry, SKIN_BIN);
         let slot_path = self.input.label(it.path_hash);
-        if let Err(e) = takes_stub(&stub, own, &slot_path) {
+        if let Err(e) = takes_stub(&stub, &own.entry, &slot_path) {
             return Err(no_room(vec![(format!("stub for {}", it.label), e.to_string())]));
         }
         Ok(StockWrite {

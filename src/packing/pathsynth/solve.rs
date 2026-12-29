@@ -10,7 +10,7 @@ pub(super) const P3: u64 = 0x1656_67B1_9E37_79F9;
 
 const P4: u64 = 0x85EB_CA77_C2B2_AE63;
 
-const P5: u64 = 0x27D4_EB2F_1656_67C5;
+pub(super) const P5: u64 = 0x27D4_EB2F_1656_67C5;
 
 /// Free-chunk alphabet: lowercase-invariant, path-safe.
 pub(super) const CHARSET: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
@@ -102,6 +102,32 @@ fn state_before_tail(stripes: &[u8], total_len: usize) -> u64 {
     h
 }
 
+/// The xxh64 state required right before the last bytes `tail` of an input (at most 31, all after its
+/// last 32-byte stripe) for its hash to be `target`: the hash run backwards.
+pub(super) fn need_before(target: u64, tail: &[u8]) -> u64 {
+    let n8 = tail.len() / 8;
+    let rem = &tail[n8 * 8..];
+    let n4 = rem.len() / 4;
+    let mut need = unavalanche(target);
+    for &b in rem[n4 * 4..].iter().rev() {
+        need = unstep1(need, b);
+    }
+    if n4 == 1 {
+        need = unstep4(need, u32::from_le_bytes(rem[..4].try_into().unwrap()));
+    }
+    for i in (0..n8).rev() {
+        need = unstep8(need, le64(&tail[i * 8..]));
+    }
+    need
+}
+
+/// The 8-byte chunk that takes the state `h` to `need` (`step8(h, k) == need`).
+#[inline(always)]
+pub(super) fn step8_input(h: u64, need: u64) -> u64 {
+    let r = need.wrapping_sub(P4).wrapping_mul(P1_INV).rotate_right(27) ^ h;
+    r.wrapping_mul(P1_INV).rotate_right(31).wrapping_mul(P2_INV)
+}
+
 /// `CHARSET` membership by byte.
 pub(super) const CHARSET_OK: [bool; 256] = {
     let mut t = [false; 256];
@@ -154,21 +180,7 @@ pub(super) fn synth_setup(target: u64, dir_prefix: &str, suffix: &str) -> Result
 
     let h0 = state_before_tail(prefix.as_bytes(), total_len);
 
-    // Run the hash backwards from the target through the fixed suffix.
-    let sfx = suffix.as_bytes();
-    let n8 = sfx.len() / 8;
-    let rem = &sfx[n8 * 8..];
-    let n4 = rem.len() / 4;
-    let mut need = unavalanche(target);
-    for &b in rem[n4 * 4..].iter().rev() {
-        need = unstep1(need, b);
-    }
-    if n4 == 1 {
-        need = unstep4(need, u32::from_le_bytes(rem[..4].try_into().unwrap()));
-    }
-    for i in (0..n8).rev() {
-        need = unstep8(need, le64(&sfx[i * 8..]));
-    }
+    let need = need_before(target, suffix.as_bytes());
     // `need` is now the state required right after the second free chunk.
     let need_base = need.wrapping_sub(P4).wrapping_mul(P1_INV).rotate_right(27);
     Ok(SynthSetup { prefix, h0, need_base })

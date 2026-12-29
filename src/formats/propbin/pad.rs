@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use xxhash_rust::xxh64::xxh64;
 
 /// Class and property of a padding object. The game knows neither, and ignores the object.
-const DUMMY_CLASS_HASH: u32 = 0x45CD_899F;
+pub(super) const DUMMY_CLASS_HASH: u32 = 0x45CD_899F;
 const DUMMY_FIELD_HASH: u32 = 0xECF1_C6BC;
 /// Longest string one padding object holds.
 pub const DUMMY_STRING_MAX: usize = 65_500;

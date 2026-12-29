@@ -23,6 +23,7 @@ use crate::catalog::{Catalog, ContainerSlot};
 use crate::formats::wad::{TYPE_RAW, TYPE_ZSTD};
 use crate::game::index::GameIndex;
 use crate::packing::fit::{fit, fit_t0, fit_t3_with_budget, Fit, PayloadSize, SlotDims, SKIPPABLE_HEADER};
+use crate::packing::pathsynth::has_short_link;
 use crate::packing::xxh3_align::prefix_budget;
 
 /// One payload to place.
@@ -38,6 +39,16 @@ pub struct PackItem {
     /// May use a type-0 slot at all (`slotprep::raw_slot_ok`: the format states its own sizes;
     /// `fit` additionally requires a raw-safe payload kind).
     pub raw_allowed: bool,
+    /// Only a slot with a short link will do (`pathsynth::short_link`): the stub that leads there has no room
+    /// for another one (`packing::stub`).
+    pub short_link: bool,
+}
+
+impl PackItem {
+    /// Whether the name of slot `hash` will do.
+    pub fn takes_name(&self, hash: u64) -> bool {
+        !self.short_link || has_short_link(hash)
+    }
 }
 
 /// One placement.
@@ -173,6 +184,9 @@ fn best_t3(it: &PackItem, t3: &[SlotRef], used: &[bool]) -> Option<(usize, Fit)>
             }
         }
         let Ok(f) = fit_t3_with_budget(&it.size, r.slot.u, r.slot.c, r.budget) else { continue };
+        if !it.takes_name(r.hash) {
+            continue;
+        }
         let waste = f.slack() + f.pad_bytes / 4;
         if best.as_ref().is_none_or(|b| waste < b.2) {
             best = Some((i, f, waste));
@@ -190,7 +204,7 @@ fn best_t0(it: &PackItem, t0: &[SlotRef], used: &[bool]) -> Option<(usize, Fit)>
         if used[i] {
             continue;
         }
-        if let Ok(f) = fit_t0(&it.size, r.slot.u) {
+        if let Some(f) = fit_t0(&it.size, r.slot.u).ok().filter(|_| it.takes_name(r.hash)) {
             return Some((i, f));
         }
     }
@@ -198,9 +212,10 @@ fn best_t0(it: &PackItem, t0: &[SlotRef], used: &[bool]) -> Option<(usize, Fit)>
 }
 
 fn explain(it: &PackItem, t3: &[SlotRef], used3: &[bool], t0: &[SlotRef], used0: &[bool]) -> String {
-    let free3: Vec<&SlotRef> = t3.iter().zip(used3).filter(|(_, u)| !**u).map(|(r, _)| r).collect();
+    let free3: Vec<&SlotRef> =
+        t3.iter().zip(used3).filter(|(r, u)| !**u && it.takes_name(r.hash)).map(|(r, _)| r).collect();
     let free0: Vec<&SlotRef> = if it.prefer_raw || it.raw_allowed {
-        t0.iter().zip(used0).filter(|(_, u)| !**u).map(|(r, _)| r).collect()
+        t0.iter().zip(used0).filter(|(r, u)| !**u && it.takes_name(r.hash)).map(|(r, _)| r).collect()
     } else {
         Vec::new()
     };
@@ -212,6 +227,9 @@ fn explain(it: &PackItem, t3: &[SlotRef], used3: &[bool], t0: &[SlotRef], used0:
         p.exact.zstd_len,
         if it.prefer_raw || it.raw_allowed { "" } else { ", type-3 slots only" }
     );
+    if it.short_link {
+        why.push_str("only slots with a short link; ");
+    }
     if free3.is_empty() && free0.is_empty() {
         why.push_str("no free usable slot left");
         return why;
@@ -324,7 +342,13 @@ mod tests {
     }
 
     fn item(key: u64, kind: PayloadKind, raw: u64, z: u64) -> PackItem {
-        PackItem { key, size: PayloadSize::estimate(kind, raw, z), prefer_raw: false, raw_allowed: false }
+        PackItem {
+            key,
+            size: PayloadSize::estimate(kind, raw, z),
+            prefer_raw: false,
+            raw_allowed: false,
+            short_link: false,
+        }
     }
 
     #[test]
@@ -391,7 +415,7 @@ mod tests {
         let mut agreed_fits = 0;
         for csz in (lo..p.zstd_len + 2_000).step_by(97) {
             let slots = vec![slot("a/x.bin", 1, 3, usz, csz)];
-            let it = PackItem { key: 1, size, prefer_raw: false, raw_allowed: false };
+            let it = PackItem { key: 1, size, prefer_raw: false, raw_allowed: false, short_link: false };
             let direct = fit(&it.size, SlotDims::from(&slots[0]));
             let r = pack(&[it], &slots, |_| true);
             assert_eq!(r.fits(), direct.is_ok(), "csz {csz}: {direct:?} {:?}", r.unfitted);
@@ -438,5 +462,21 @@ mod tests {
         assert!(!is_mode_map_wad("DATA/FINAL/Maps/Shipping/Common.wad.client"));
         assert!(!is_mode_map_wad("DATA/FINAL/TFTSet13.wad.client"));
         assert!(!is_mode_map_wad("DATA/FINAL/Global.wad.client"));
+    }
+
+    #[test]
+    fn an_item_that_needs_a_short_link_gets_a_slot_that_has_one() {
+        let with_hash =
+            |hash: u64, c: u64| ContainerSlot { p: String::new(), h: format!("{hash:016x}"), t: 3, u: 50_000, c };
+        // The first slot is the better fit, but no short path leads to it.
+        let none = (1..).find(|&h| !has_short_link(h)).unwrap();
+        let short = crate::formats::wad::path_hash("abcdefghij.bin");
+        let slots = [with_hash(none, 20_000), with_hash(short, 40_000)];
+        let plain = item(1, PayloadKind::Prop, 40_000, 5_000);
+        let needy = PackItem { key: 2, short_link: true, ..plain.clone() };
+        assert_eq!(pack(std::slice::from_ref(&plain), &slots, |_| true).assignments[0].slot_hash, none);
+        assert_eq!(pack(std::slice::from_ref(&needy), &slots, |_| true).assignments[0].slot_hash, short);
+        let r = pack(std::slice::from_ref(&needy), &slots[..1], |_| true);
+        assert!(!r.fits() && r.unfitted[0].reason.contains("short link"), "{:?}", r.unfitted);
     }
 }

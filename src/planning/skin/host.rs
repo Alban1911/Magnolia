@@ -90,7 +90,9 @@ fn place_split(loaded: &LoadedMod, fill: &mut Fill, bins: &[Item], how: &HashMap
                 _ => (format!("{} (add-on {pi}/{})", it.label, n - 1), 0),
             };
             let payload = Payload::Bytes(Arc::new(part));
-            units.push(Item::bin(part_key(it.key, pi), it.path_hash, payload, size, label, refs));
+            let unit = Item::bin(part_key(it.key, pi), it.path_hash, payload, size, label, refs);
+            // The stub leads to the first part.
+            units.push(Item { short_link: it.short_link && pi == 0, ..unit });
         }
         out.notes.push(format!("{} was too large for any free container slot: split into {n} linked BINs (particle systems moved to add-ons)", it.label));
         out.splits.push(*split);

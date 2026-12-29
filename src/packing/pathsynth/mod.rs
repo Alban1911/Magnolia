@@ -17,9 +17,11 @@ use std::sync::{Mutex, OnceLock};
 use xxhash_rust::xxh64::xxh64;
 
 mod cache;
+mod short;
 mod solve;
 
 pub use cache::*;
+pub use short::*;
 pub use solve::*;
 
 /// Directory prefix of synthesized asset paths (never a locale segment such as `/vo/en_us/`: the

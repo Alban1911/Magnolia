@@ -20,13 +20,13 @@ use crate::apply::state::{
 };
 use crate::catalog::{Catalog, ContainerSlot, ContainerWad};
 use crate::formats::mod_reader::LoadedMod;
-use crate::formats::propbin::build_stub_bin_for;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::LiveEnv;
 use crate::game::selfcheck::FinalSet;
 use crate::packing::fit::{PayloadKind, PayloadSize};
-use crate::packing::pathsynth::RefPaths;
+use crate::packing::pathsynth::{RefPaths, SHORT_LINK_LEN};
 use crate::packing::slotprep::raw_slot_ok;
+use crate::packing::stub::stub_for;
 use crate::planning::overrides::{
     self, AssignFailure, AssignOptions, AssignedSlot, BinPlacement, Given, OverrideInput, OverridePlan, Placement,
     PlanEnv, SlotAssignment, Stored,
@@ -283,7 +283,15 @@ impl<'e> GenericPart<'e> {
                         (PayloadSize::measure(bytes), raw_slot_ok(bytes, Some(".bin")))
                     }
                 };
-                PoolItem { key: self.key(i), label: f.label.clone(), size: size.into(), raw_allowed, splittable: false }
+                let short_link = s.hosted_bin && s.ref_path.len() == SHORT_LINK_LEN;
+                PoolItem {
+                    key: self.key(i),
+                    label: f.label.clone(),
+                    size: size.into(),
+                    raw_allowed,
+                    splittable: false,
+                    short_link,
+                }
             })
             .collect()
     }
@@ -388,8 +396,10 @@ fn self_check(index: &GameIndex, plan: &OverridePlan, asg: Option<&SlotAssignmen
         .files
         .iter()
         .enumerate()
-        .filter_map(|(i, f)| match (asg?, asg?.bins.get(&i)?) {
-            (a, BinPlacement::Hosted { slot }) => Some((i, build_stub_bin_for(&a.slots[*slot].ref_path, &f.data))),
+        .filter_map(|(i, f)| match (asg?, asg?.bins.get(&i)?, &f.placement) {
+            (a, BinPlacement::Hosted { slot }, Placement::AtStockSlot { entry }) => {
+                Some((i, stub_for(&a.slots[*slot].ref_path, entry, &f.data)))
+            }
             _ => None,
         })
         .collect();

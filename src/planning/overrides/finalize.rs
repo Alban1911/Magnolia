@@ -2,10 +2,10 @@
 
 use super::banks::with_bank_refs;
 use super::{BinPlacement, OverridePlan, Placement, SlotAssignment};
-use crate::formats::propbin::build_stub_bin_for;
 use crate::formats::wad::{self, TocEntry};
 use crate::packing::fit::PayloadKind;
 use crate::packing::slotprep::{pad_to_size, prepare_for_slot, prepare_for_slot_at_level, prop_pad_key};
+use crate::packing::stub::stub_for;
 use crate::packing::xxh3_align::{align_raw_slot, align_zstd_slot};
 use anyhow::{anyhow, bail, Context, Result};
 use rayon::prelude::*;
@@ -129,7 +129,7 @@ pub fn finalize_stock(plan: &OverridePlan, asg: Option<&SlotAssignment>) -> Resu
                 }
                 Some(BinPlacement::Hosted { slot }) => {
                     let host = &asg.slots[*slot].ref_path;
-                    let stub = build_stub_bin_for(host, &f.data);
+                    let stub = stub_for(host, entry, &f.data);
                     let bytes = prepare_for_slot(&stub, PayloadKind::Prop, entry, path)
                         .with_context(|| format!("writing the stub of {} -> {host}", f.label))?;
                     Ok(write(entry, bytes, host.clone()))

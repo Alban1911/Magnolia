@@ -247,6 +247,7 @@ fn host_slots_follow_the_collision_policy() {
             size: a.size.into(),
             raw_allowed: false,
             splittable: false,
+            short_link: false,
         })
         .collect();
     // The first layout, else `(slots needed, slots there are)`; and why no container can be used.

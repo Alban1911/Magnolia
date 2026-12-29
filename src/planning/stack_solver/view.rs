@@ -248,8 +248,10 @@ impl<'c> PoolView<'c> {
             .map(|(i, (key, it))| {
                 let k = self.slot_for(*key).filter(|&k| !used[k])?;
                 let dims = self.dims(k);
-                ((dims.typ == 3 || it.raw_allowed || it.prefer_raw) && (fit(&it.size, dims).is_ok() || fits(i, dims)))
-                    .then_some(k)
+                (it.takes_name(self.slot_hash(k))
+                    && (dims.typ == 3 || it.raw_allowed || it.prefer_raw)
+                    && (fit(&it.size, dims).is_ok() || fits(i, dims)))
+                .then_some(k)
             })
             .collect();
         for p in &mut placed {

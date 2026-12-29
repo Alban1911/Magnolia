@@ -91,7 +91,7 @@ pub(crate) fn rules(cat: &Catalog, mounts: usize) -> Fake {
 pub(crate) fn item(key: u64, raw_len: u64, zstd_len: u64, raw_allowed: bool) -> PoolItem {
     let mut size = PayloadSize::estimate(PayloadKind::Dds, raw_len, zstd_len);
     size.raw_ok = raw_allowed;
-    PoolItem { key, label: format!("f{key}"), size: size.into(), raw_allowed, splittable: false }
+    PoolItem { key, label: format!("f{key}"), size: size.into(), raw_allowed, splittable: false, short_link: false }
 }
 
 pub(crate) const ALL: u8 = 0b111;

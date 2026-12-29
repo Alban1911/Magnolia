@@ -210,3 +210,20 @@ fn cache_line_validation() {
     assert_eq!(parse_cache_line(""), None);
     assert_eq!(parse_cache_line(&format!("{:016x}\t.bin", 9u64)), None);
 }
+
+#[test]
+fn short_links_lead_to_their_slot() {
+    let mut x = 1u64;
+    let mut found = 0;
+    for _ in 0..2_000 {
+        x = xxh64(&x.to_le_bytes(), 7);
+        let Some(link) = short_link(x) else { continue };
+        assert_eq!((link.len(), xxh64(link.as_bytes(), 0)), (SHORT_LINK_LEN, x), "{link}");
+        assert!(link.ends_with(".bin") && link.bytes().all(|b| b.is_ascii_graphic() && !b.is_ascii_uppercase()));
+        found += 1;
+    }
+    // About one slot in 50 has one.
+    assert!((15..80).contains(&found), "{found}");
+    // A link of plain characters is found, and always the same one.
+    assert_eq!(short_link(xxh64(b"5jc5fs3v2m.bin", 0)).as_deref(), Some("5jc5fs3v2m.bin"));
+}

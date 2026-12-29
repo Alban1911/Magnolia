@@ -64,10 +64,12 @@ A file in another slot has another path, so everything that names it must follow
 1. Magnolia makes up a path that has the hash of the slot, with the right file extension.
 2. It looks for the old path in every property file (BIN) of the mod and of every WAD in the modes you play.
 3. It rewrites those BINs, and puts each in its own slot. One that has become too large goes to another slot, and a small
-   **stub** that only links to it takes its place.
+   **stub** that only links to it takes its place. A few slots have no room for the usual stub (262 bytes compressed, for
+   instance). They get a smaller one, whose link is only 14 characters long. Such a short path exists for about one slot
+   in 50, so the BIN goes to one of those.
 4. A skin or map BIN that no slot can hold is split into several that link to each other.
-5. The BIN of a companion whose slot is too small even for a stub (Jinx's trap) stays as it is. The champion's skin BIN
-   loads the new version before and after it, and the game then uses the new one.
+5. The BIN of a companion whose slot is too small even for that stub stays as it is. The champion's skin BIN loads the
+   new version before and after it.
 
 If a BIN that must follow can't be changed, the mod is refused. Before anything is written, every path in the new BINs is
 looked up again in the game as it will be. One that worked before and no longer does, or that still leads to the stock

@@ -22,6 +22,8 @@ pub(super) struct Item {
     pub(super) raw_allowed: bool,
     pub(super) label: String,
     pub(super) refs_rewritten: usize,
+    /// See [`PackItem::short_link`].
+    pub(super) short_link: bool,
     /// Conservative `(growth, extra_shrink)` for a relocated bank whose references to other moved
     /// banks will be remapped (`bank_ref_growth`).
     pub(super) bank_growth: Option<(fit::BinGrowth, u64)>,
@@ -50,6 +52,7 @@ impl Item {
             raw_allowed: false,
             label,
             refs_rewritten,
+            short_link: false,
             bank_growth: None,
             stock_key: None,
         }
@@ -85,6 +88,7 @@ impl Item {
             size: self.size.into(),
             raw_allowed: self.raw(),
             splittable,
+            short_link: self.short_link,
         }
     }
 }
@@ -176,7 +180,8 @@ impl<'v, 'c> Fill<'v, 'c> {
         let list: Vec<(u64, PackItem)> = items
             .iter()
             .map(|it| {
-                (it.key, PackItem { key: 0, size: it.size, prefer_raw: it.prefer_raw, raw_allowed: it.raw_allowed })
+                let Item { size, prefer_raw, raw_allowed, short_link, .. } = *it;
+                (it.key, PackItem { key: 0, size, prefer_raw, raw_allowed, short_link })
             })
             .collect();
         let (at, left) = self.view.place(&list, &mut self.used, &|i, dims| fits(&items[i], dims));

@@ -39,6 +39,7 @@ fn item(label: &str, data: Vec<u8>) -> Item {
         raw_allowed: false,
         label: label.into(),
         refs_rewritten: 0,
+        short_link: false,
         bank_growth: None,
         stock_key: None,
     }

@@ -56,7 +56,7 @@ pub(super) fn addon_items(splits: &[SplitBin]) -> Vec<(u64, PackItem)> {
         .enumerate()
         .map(|(i, s)| {
             let size = PayloadSize::measure(&s.addon);
-            let item = PackItem { key: i as u64, size, prefer_raw: false, raw_allowed: false };
+            let item = PackItem { key: i as u64, size, prefer_raw: false, raw_allowed: false, short_link: false };
             (pool_key(&s.target.wad_rel, s.target.entry.path_hash), item)
         })
         .collect()
@@ -113,6 +113,7 @@ impl PartPlanner for MapPart<'_> {
                     size: a.size.into(),
                     raw_allowed: false,
                     splittable: false,
+                    short_link: false,
                 })
                 .collect(),
             levels: None,
