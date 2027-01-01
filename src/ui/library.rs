@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +95,36 @@ fn sanitize_id(raw: &str) -> String {
     }
 }
 
+/// Whether the name of the file at `path` is that of a mod.
+fn is_mod_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fantome") || ext.eq_ignore_ascii_case("modpkg"))
+}
+
+/// The mod files in the folder `dir` and in the folders inside it, in the order of their paths, and the folders
+/// that could not be read. Links to other folders are not followed: they may lead back.
+pub(super) fn mod_files(dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) {
+    let (mut files, mut unread, mut left) = (Vec::new(), Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(dir) = left.pop() {
+        let entries = match fs::read_dir(&dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>()) {
+            Ok(entries) => entries,
+            Err(e) => {
+                unread.push((dir, e));
+                continue;
+            }
+        };
+        for entry in entries {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                left.push(path);
+            } else if is_mod_file(&path) && path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    (files, unread)
+}
+
 /// Copy the mod file at `path` into the library, turned off.
 pub(super) fn import_mod(app: &SharedApp, path: &Path) -> Result<Imported> {
     add_mod(app, path, true, false)
@@ -109,10 +139,10 @@ pub(super) fn add_mod(app: &SharedApp, path: &Path, copy: bool, enabled: bool) -
     if let Some(m) = library.into_iter().find(|m| same_file(Path::new(&m.mod_path), path).unwrap_or(false)) {
         return Ok(Imported::Already(m));
     }
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ext != "fantome" && ext != "modpkg" {
+    if !is_mod_file(path) {
         bail!("only .fantome and .modpkg files are supported");
     }
+    let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
 
     let mut loaded = load_mod(path).with_context(|| format!("failed to parse {}", path.display()))?;
     let game_dir = app.settings.lock().unwrap().game_dir.clone();

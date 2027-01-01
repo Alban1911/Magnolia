@@ -795,6 +795,43 @@ fn a_mod_is_not_imported_twice() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A folder stands for the mods in it and in its subfolders. Its other files are left alone, and one without
+/// mods says so.
+#[test]
+fn a_folder_is_imported_with_the_mods_in_it() {
+    let s = Applied::new("for_app_folder");
+    let (mut app, dir) = test_app("folder");
+    app.state_dir = dir.join("state");
+    let app = Arc::new(app);
+    let (mods, none) = (dir.join("My mods"), dir.join("Empty"));
+    fs::create_dir_all(mods.join("more/inside")).unwrap();
+    fs::create_dir_all(none.join("sub")).unwrap();
+    fs::copy(&s.archive, mods.join("one.fantome")).unwrap();
+    fs::copy(s.rival("a", false), mods.join("more/inside/two.FANTOME")).unwrap();
+    fs::write(mods.join("more/broken.modpkg"), "no mod").unwrap();
+    for other in [mods.join("readme.txt"), mods.join("fantome"), none.join("sub/mod.zip")] {
+        fs::write(other, "text").unwrap();
+    }
+
+    let import = |paths: &[&Path]| {
+        let answer = import(&app, &serde_json::json!({ "paths": paths })).unwrap_or_else(|_| panic!("refused"));
+        let texts = answer["imported"]["problems"].as_array().unwrap().iter();
+        let texts: Vec<String> = texts.map(|p| p["text"].as_str().unwrap().to_string()).collect();
+        let count = |what: &str| answer["imported"][what].as_array().unwrap().len();
+        (count("new"), count("already"), texts)
+    };
+    let (new, already, problems) = import(&[&mods]);
+    assert_eq!((new, already, problems.len()), (2, 0, 1), "{problems:?}");
+    assert!(problems[0].starts_with("broken.modpkg could not be imported"), "{problems:?}");
+    assert_eq!(app.mods.lock().unwrap().len(), 2);
+    // Once more, with a file of it and a folder without mods.
+    let (new, already, problems) = import(&[&mods.join("one.fantome"), &none, &mods]);
+    assert_eq!((new, already, problems.len()), (0, 3, 2), "{problems:?}");
+    assert_eq!(problems[0], "The folder Empty has no .fantome or .modpkg files in it.");
+    assert_eq!(app.mods.lock().unwrap().len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn finished(app: &SharedApp) -> JobStatus {
     for _ in 0..1200 {
         let job = app.job.lock().unwrap().clone();

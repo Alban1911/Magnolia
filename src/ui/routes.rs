@@ -6,7 +6,7 @@ use super::dialogs::{pick_game_folder, pick_mod_files};
 use super::http::{Request, Response};
 use super::jobs::{spawn_apply_job, spawn_restore_job, trigger_reconcile};
 use super::last_match::note_last_match;
-use super::library::{delete_mod, earlier_version, edit_mod, import_mod, replace_mod, turn_on, Imported};
+use super::library::{delete_mod, earlier_version, edit_mod, import_mod, mod_files, replace_mod, turn_on, Imported};
 use super::messages::{Problem, LEAGUE_RUNS};
 use super::preview::{portrait, thumbnail};
 use super::settings::{change_look, change_settings};
@@ -34,7 +34,7 @@ pub(super) const THEME_PLACEHOLDER: &str = "__MAGNOLIA_THEME__";
 pub(super) const DISCORD_URL: &str = "https://discord.gg/p28UYChFns";
 
 /// A request that was refused: HTTP status and why.
-struct Refused(&'static str, String);
+pub(super) struct Refused(&'static str, String);
 
 /// It can't be done as asked.
 fn invalid(e: impl std::fmt::Display) -> Refused {
@@ -228,11 +228,37 @@ fn delete(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     Ok(page_state(app))
 }
 
-/// Import mod files the user chose; the answer also says what became of each.
-fn import(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
+/// The files among `paths`, and the mods in the folders among them. What is wrong with a folder goes to
+/// `problems`.
+fn chosen_files(paths: impl Iterator<Item = PathBuf>, problems: &mut Vec<Problem>) -> Vec<PathBuf> {
+    let name = |dir: &Path| dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned();
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.is_dir() {
+            files.push(path);
+            continue;
+        }
+        let (found, unread) = mod_files(&path);
+        if found.is_empty() && unread.is_empty() {
+            problems
+                .push(Problem::plain(format!("The folder {} has no .fantome or .modpkg files in it.", name(&path))));
+        }
+        files.extend(found);
+        for (dir, e) in unread {
+            let text = format!("The folder {} could not be opened. The mods in it were not imported.", name(&dir));
+            let problem = Problem::new(text, &e.into());
+            log::warn(&problem);
+            problems.push(problem);
+        }
+    }
+    files
+}
+
+/// Import the mod files and folders the user chose; the answer also says what became of each.
+pub(super) fn import(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     let paths = body.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
     let (mut new, mut already, mut problems) = (Vec::new(), Vec::new(), Vec::new());
-    for path in paths.map(PathBuf::from) {
+    for path in chosen_files(paths.map(PathBuf::from), &mut problems) {
         match import_mod(app, &path) {
             Ok(Imported::New(m)) => {
                 log::info(format!(

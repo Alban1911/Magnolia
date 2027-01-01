@@ -61,7 +61,13 @@
     <div id="messages"></div>
 
     <div class="toolbar">
-      <h2>Mod library</h2>
+      <div class="toolbar-left">
+        <h2>Mod library</h2>
+        <label id="searchBox" class="search" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="searchInput" class="input" type="search" placeholder="Search mods" title="Search by name, author or champion (Ctrl+F)" aria-label="Search mods" autocomplete="off" spellcheck="false" />
+        </label>
+      </div>
       <div class="toolbar-right">
         <span id="countText" class="count-text">0 of 0 enabled</span>
         <button id="disableAllBtn" class="btn btn-ghost btn-xs" style="display:none" title="Turn off all mods">Disable all</button>
@@ -92,7 +98,7 @@
   <div id="dragOverlay" class="overlay drag-overlay">
     <div class="drag-box">
       <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-      <div style="font-size:0.88rem;font-weight:500">Drop .fantome or .modpkg files to import</div>
+      <div style="font-size:0.88rem;font-weight:500">Drop .fantome or .modpkg files, or folders of them, to import</div>
     </div>
   </div>
 

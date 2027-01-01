@@ -236,8 +236,11 @@ function render() {
       .map(c => `<button class="filter-btn${c.key === activeFilter ? ' active' : ''}" data-cat="${esc(c.key)}">${esc(c.label)}</button>`).join('');
   }
 
-  const inCategory = activeFilter === 'all' ? mods : mods.filter(m => m.category === activeFilter);
-  const champions = activeFilter === 'skin' ? byChampion(inCategory) : new Map();
+  document.getElementById('searchBox').hidden = !mods.length;
+  const words = searchWords();
+  const inCategory = mods.filter(m => (activeFilter === 'all' || m.category === activeFilter) && isFound(m, words));
+  // What a search finds is shown as it is, not by champion.
+  const champions = activeFilter === 'skin' && !words.length ? byChampion(inCategory) : new Map();
   if (!champions.has(activeChampion)) activeChampion = null;
   renderChampionBar(champions);
   const shown = champions.get(activeChampion) || inCategory;
@@ -338,6 +341,16 @@ function renderMessages() {
   }
 }
 
+// Search: every word is somewhere in the name, the author or the champion of a mod, whatever the capitals,
+// accents and punctuation ("khazix" finds Kha'Zix).
+const plain = (s) => String(s ?? '').normalize('NFD').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '');
+const searchWords = () => plain(document.getElementById('searchInput').value).split(/\s+/).filter(Boolean);
+function isFound(m, words) {
+  if (!words.length) return true;
+  const text = plain([m.name, m.author, m.champion, m.champion && championName(m.champion)].filter(Boolean).join(' '));
+  return words.every(w => text.includes(w));
+}
+
 // The mods by champion, in the order of their names; those without one last.
 function byChampion(mods) {
   const champions = new Map();
@@ -384,8 +397,18 @@ function renderContent(shown, champions) {
     show('no mods', () => `
       <div class="empty">
         <h3>No mods yet</h3>
-        <p>Drop <code>.fantome</code> or <code>.modpkg</code> files anywhere, or click Import mod.</p>
+        <p>Drop <code>.fantome</code> or <code>.modpkg</code> files, or folders of them, anywhere, or click Import mod.</p>
         <button class="btn btn-primary" style="margin-top:0.35rem" onclick="triggerImport()">Import mod</button>
+      </div>`);
+    return;
+  }
+  if (shown.length === 0 && searchWords().length) {
+    const wanted = document.getElementById('searchInput').value.trim();
+    const where = activeFilter === 'all' ? '' : ` in ${catLabel(activeFilter)}`;
+    show(`none found${where}: ${wanted}`, () => `
+      <div class="empty">
+        <h3>No mods found${esc(where)}</h3>
+        <p>Nothing matches "${esc(wanted)}".</p>
       </div>`);
     return;
   }
@@ -658,6 +681,14 @@ document.getElementById('disableAllBtn').onclick = () => act('/api/disable-all')
 document.getElementById('patcherBtn').onclick = () => {
   if (state) act(state.patcher_active ? '/api/patcher/stop' : '/api/patcher/start');
 };
+
+// Search. Escape empties it, as in any search field.
+document.getElementById('searchInput').oninput = render;
+window.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return;
+  e.preventDefault();
+  if (!dialog) document.getElementById('searchInput').select();
+});
 
 // Category filters
 document.getElementById('filterGroup').onclick = (e) => {

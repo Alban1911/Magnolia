@@ -12,7 +12,8 @@ pub(crate) fn league_client() -> Option<u32> {
 }
 
 /// The process of a program whose file is named `exe`, if one runs. Asks Windows itself: while it shuts down,
-/// no program that could tell can be started any more.
+/// no program that could tell can be started any more. One without threads is over, or the copy Windows made of
+/// one that hung: it can stay listed until the PC restarts.
 fn process(exe: &str) -> Option<u32> {
     /// `PROCESSENTRY32W`
     #[repr(C)]
@@ -50,7 +51,8 @@ fn process(exe: &str) -> Option<u32> {
         let mut found = None;
         while there && found.is_none() {
             let name = process.exe.split(|&c| c == 0).next().unwrap_or_default();
-            found = String::from_utf16_lossy(name).eq_ignore_ascii_case(exe).then_some(process.id);
+            let named = String::from_utf16_lossy(name).eq_ignore_ascii_case(exe);
+            found = (named && process.threads > 0).then_some(process.id);
             there = Process32NextW(snapshot, &mut process) != 0;
         }
         CloseHandle(snapshot);
@@ -69,5 +71,50 @@ mod tests {
         let name = exe.file_name().unwrap().to_string_lossy().into_owned();
         assert!(process(&name).is_some() && process(&name) == process(&name.to_uppercase()));
         assert!(process("no such program.exe").is_none() && process("").is_none());
+    }
+
+    /// What Windows copies of a program that hangs, to report it, has the program's name and can outlive it. No
+    /// game runs in it.
+    #[test]
+    fn the_copy_of_a_program_that_hung_is_not_running() {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn PssCaptureSnapshot(process: isize, what: u32, context: u32, snapshot: *mut isize) -> u32;
+            fn PssFreeSnapshot(process: isize, snapshot: isize) -> u32;
+            fn GetCurrentProcess() -> isize;
+        }
+        const PSS_CAPTURE_VA_CLONE: u32 = 1;
+        // A program no other test and no one on this machine runs. It waits for its input.
+        let name = format!("magnolia-hung-{}.exe", std::process::id());
+        let exe = std::env::temp_dir().join(&name);
+        std::fs::copy(std::env::var_os("ComSpec").unwrap(), &exe).unwrap();
+        let mut program = std::process::Command::new(&exe)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let id = program.id();
+        let mut copy = 0;
+        // SAFETY: the program's handle is open until `program` is dropped, and `copy` outlives the call.
+        let error = unsafe { PssCaptureSnapshot(program.as_raw_handle() as isize, PSS_CAPTURE_VA_CLONE, 0, &mut copy) };
+        let while_it_ran = process(&name);
+        program.kill().unwrap();
+        program.wait().unwrap();
+        drop(program);
+        let afterwards = process(&name);
+        if error == 0 {
+            // SAFETY: the snapshot was made above, for this process, and is freed once.
+            unsafe { PssFreeSnapshot(GetCurrentProcess(), copy) };
+        }
+        // Windows lets go of the file a moment after the copy is gone.
+        for _ in 0..100 {
+            if std::fs::remove_file(&exe).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(error, 0, "no copy was made");
+        assert_eq!((while_it_ran, afterwards), (Some(id), None));
     }
 }

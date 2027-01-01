@@ -42,8 +42,8 @@ same publisher, installs it and opens Magnolia again. A copy that no setup insta
 
 1. In **Settings** (gear button), check the League folder (the `Game` folder, with `DATA\FINAL` inside) and tick the
    game modes you play.
-2. Drop `.fantome` or `.modpkg` files into the window, or click **Import mod**. Choose a category for each: it only
-   sorts the library.
+2. Drop `.fantome` or `.modpkg` files into the window, or click **Import mod**. A folder dropped there adds every mod
+   in it and in its subfolders; its other files are left alone. Choose a category for each: it only sorts the library.
 3. Click **Start Patcher**, turn on the mods you want, and play.
 4. Click **Patcher ON** to stop, or close Magnolia. The stock files are restored.
 
@@ -55,6 +55,7 @@ same publisher, installs it and opens Magnolia again. A copy that no setup insta
 - **The first start and the first one after a League update take longer**: Magnolia reads the game's files once, in under
   a minute on an SSD and in some minutes on a hard disk. The button at the top shows how far it is.
 - **A skin mod shows on the skins it was made for**: most replace the default skin of the champion, some every skin.
+- **Search** (Ctrl+F) finds mods by name, author or champion, in the category that is open.
 - The gear on a mod's card renames it, changes its category and shows its notes.
 
 ## What to expect
