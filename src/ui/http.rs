@@ -81,7 +81,11 @@ pub(super) fn request_refusal(
             return Some(("403 Forbidden", "cross-origin request".into()));
         }
     }
-    let public = method == "GET" && (!path.starts_with("/api/") || path.starts_with("/api/thumb/"));
+    let public = method == "GET"
+        && (!path.starts_with("/api/")
+            || path.starts_with("/api/thumb/")
+            || path.starts_with("/api/carousel/bg/")
+            || path.starts_with("/api/carousel/tile/"));
     if !public && headers.get(TOKEN_HEADER).map(String::as_str) != Some(token) {
         return Some(("403 Forbidden", "missing or wrong API token (reload the Magnolia window)".into()));
     }

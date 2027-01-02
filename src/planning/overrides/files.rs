@@ -101,6 +101,9 @@ pub struct Unplaceable {
 pub struct OverridePlan<'a> {
     /// Every file the plan writes somewhere.
     pub files: Vec<PlannedFile<'a>>,
+    /// Textures of `files` that move, a second time: as they also go to their own stock slot, for the files that are
+    /// not BINs and name them there.
+    pub copies: Vec<PlannedFile<'a>>,
     /// Mod files that cannot be placed (the caller must fail with `UNHANDLED:`).
     pub unplaceable: Vec<Unplaceable>,
     /// Labels of the files whose path exists in no installed WAD: installed or not, nothing changes.
@@ -296,11 +299,16 @@ impl OverridePlan<'_> {
         BinGrowth { occurrences: g.occurrences + s.occurrences, raw: g.raw + s.raw, zstd: g.zstd + s.zstd }
     }
 
+    /// The files that go to a stock slot, as they are, rewritten or as a stub.
+    pub(crate) fn in_stock_slots(&self) -> impl Iterator<Item = &PlannedFile<'_>> {
+        self.files.iter().filter(|f| !f.is_relocated()).chain(&self.copies)
+    }
+
     /// Every stock entry this plan writes (in place, in-place BIN or stub), with every path stored
     /// in the same chunk ([`PlannedFile::aliases`]): `(lowercase Game-relative WAD path,
     /// path_hash)`, sorted. These are the exact locks of the part.
     pub fn stock_writes(&self) -> Vec<(String, u64)> {
-        let written = self.files.iter().filter(|f| !f.is_relocated()).flat_map(|f| {
+        let written = self.in_stock_slots().flat_map(|f| {
             let (wad, hash) = f.key();
             let hashes = if f.aliases.is_empty() { vec![hash] } else { f.aliases.clone() };
             hashes.into_iter().map(move |h| (wad.clone(), h))

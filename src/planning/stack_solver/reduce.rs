@@ -343,6 +343,7 @@ mod tests {
             quality_matters: false,
             without: Vec::new(),
             under: Vec::new(),
+            named: d.named.clone(),
             files: (0, 0),
             parts: Vec::new(),
             locks: Vec::new(),

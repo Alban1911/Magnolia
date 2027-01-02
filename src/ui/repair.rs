@@ -4,11 +4,14 @@
 //!
 //! While the patcher is on this is noticed, and the mods are put in again as soon as they can stay: the League
 //! client is open and done with its look at the files ([`has_checked`]). Sooner, they would only be taken out
-//! again, and *Play* would not start the League client. A match that runs is waited for.
+//! again, and *Play* would not start the League client. A match that runs is waited for. The same goes for a patcher
+//! that starts by itself ([`start_when_ready`]).
 
 use super::containers::check_catalog;
 use super::jobs::trigger_reconcile;
+use super::settings::is_game_folder;
 use super::state::SharedApp;
+use super::sync::{has_old_pick, something_goes_in};
 use crate::apply::state::{changed_files, game_patch_notice, is_league_running, league_client, lost_files};
 use crate::game::index::GameIndex;
 use crate::log;
@@ -34,6 +37,8 @@ pub(super) enum Missing {
     TakenOut,
     /// A match started before they were written.
     MatchStarted,
+    /// The patcher started by itself, and the League client is not open yet, or a match runs.
+    NotYet,
 }
 
 impl Missing {
@@ -42,6 +47,7 @@ impl Missing {
         match self {
             _ if playing => "This match runs without some or all of your mods: the original files were still in the game. They go in by themselves after it.",
             Missing::TakenOut => "The Riot client put the original files back, as it does before League opens. Your mods go in again by themselves once the League client is open.",
+            Missing::NotYet => "Your mods go in by themselves once the League client is open.",
             Missing::MatchStarted => "Your mods go in by themselves in a moment: a match started before they were in the game.",
         }
     }
@@ -60,6 +66,30 @@ pub(super) struct Watcher {
     client: Option<(u32, Instant)>,
     /// When the mods were last put in.
     tried: Option<Instant>,
+}
+
+/// Start the patcher without being asked to: what is turned on goes in at once if it can stay, else as soon as it can.
+/// `client`, `playing`: see [`Watcher::look`].
+pub(super) fn start_when_ready(app: &Arc<SharedApp>, client: Option<u32>, playing: bool) {
+    let game_dir = PathBuf::from(&app.settings.lock().unwrap().game_dir);
+    if !is_game_folder(&game_dir) {
+        return;
+    }
+    if std::mem::replace(&mut *app.patcher_active.lock().unwrap(), true) {
+        // What was picked in the last session is not picked any more.
+        if !playing && has_old_pick(app) {
+            trigger_reconcile(app.clone());
+        }
+        return;
+    }
+    if !something_goes_in(app) {
+        return;
+    }
+    if !playing && client.is_some_and(|id| game_dir.parent().is_some_and(|league| has_checked(league, id))) {
+        trigger_reconcile(app.clone());
+    } else {
+        *app.missing.lock().unwrap() = Some(Missing::NotYet);
+    }
 }
 
 /// Look after the mods for as long as the app runs.

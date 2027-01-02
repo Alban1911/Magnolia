@@ -148,3 +148,17 @@ check it.
 
 - **Tested** (December 17): `Ahri` of the patch before worked. That of patch 16.12 opened, then the game stopped with
   `ALE-9B39AA45`, *Missing data*: 2,470 files of today's version aren't in it.
+
+## The texts of the game
+
+### 12. The loading screen and the chat find the name of a champion in different ways
+
+The loading screen and the scoreboard show the text `game_character_displayname_<Champion>` for the base skin. The chat
+shows the text named in the champion's record (`data/characters/<champion>/<champion>.bin`), which for most champions is the
+same one.
+
+- **Tested** (January 2, 2027): with only that text of Talon changed, all three showed the new one. With the record naming
+  another text too, one added to the file, the chat showed that one, and the loading screen and the scoreboard still the
+  first. A text added for a skin number 0, named like those of the other skins, showed nowhere.
+- **In Magnolia:** the name of a custom base skin goes into the first text, and the record names one with the name of the
+  champion.

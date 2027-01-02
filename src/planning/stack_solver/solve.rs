@@ -7,7 +7,7 @@ use super::pool::{is_size_refusal, mount_mask, PoolLayout, PoolPart, PoolRules, 
 use super::view::{PoolCont, PoolView};
 use super::{ModConditions, SolvedModPlan, SolvedPart, StackSolution};
 use crate::apply::shaders::NOT_SEARCHED;
-use crate::apply::state::{wads_with_patched_slots, PlannedPart};
+use crate::apply::state::{wads_with_patched_slots, PlannedPart, Shelf};
 use crate::files::norm_path;
 use crate::planning::own_shader::{hides_shader_cache, solve_shader_hosts, ShaderNeed};
 use anyhow::{anyhow, bail, Result};
@@ -301,7 +301,8 @@ pub(crate) fn solve_opened<R>(
         }
     }
     let written: HashSet<u64> = written_by(&mods).collect();
-    let used = stack.iter().flat_map(|o| o.open.spare_used.iter().copied()).chain(written.iter().copied()).collect();
+    let used =
+        stack.iter().flat_map(|o| o.open.about.spare_used.iter().copied()).chain(written.iter().copied()).collect();
     let rules = env.without_mounts(&patched_by(&mods)).sparing(&used);
     let (parts, at) = pool_parts(&mods, &rules);
     let solver = PoolSolver::new(env.catalog, &rules, &parts);
@@ -426,7 +427,8 @@ fn finish<'p, R>(
     let ready: Vec<PlannedMod> = stack
         .iter()
         .map(|o| PlannedMod {
-            open: o.open,
+            shelf: Shelf::default(),
+            about: o.open.about.clone(),
             parts: o
                 .planners
                 .iter()

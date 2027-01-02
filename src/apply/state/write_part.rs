@@ -23,6 +23,9 @@ pub(super) struct Writing<'x> {
     pub(super) mod_name: &'x str,
     pub(super) mod_path: &'x str,
     pub(super) part: &'x PlannedPart<'x>,
+    /// Its number in the mod, and the containers built for the mod already.
+    pub(super) number: usize,
+    pub(super) shelf: &'x Shelf,
     /// `N` of the `s<N>_…` files made for it.
     pub(super) stack_idx: usize,
 }
@@ -36,6 +39,8 @@ pub(super) struct Target<'c> {
     pub(super) joined: bool,
     /// The file its slots are written to: the mounted WAD (its copy in a dry run), or the new container.
     pub(super) file: PathBuf,
+    /// SHA-256 and layout of the new container, when it was built ahead.
+    pub(super) identity: Option<(String, String)>,
 }
 
 /// Delete the files made for the containers of `targets` that were not mounted yet.
@@ -53,9 +58,9 @@ impl<'a> Applier<'a> {
         let state = load_state(&self.state_dir)?;
         let mut used_mounts = state.as_ref().map(ActiveState::used_mounts_lower).unwrap_or_default();
         used_mounts.extend(self.dry_mounts.iter().map(|m| norm_path(&m.mount)));
-        let targets = self.targets(w, state.as_ref(), &dirs)?;
+        let mut targets = self.targets(w, state.as_ref(), &dirs)?;
         self.check_new_mounts(w, &dirs, &used_mounts, &targets)?;
-        let prepared = self.build(w, state.as_ref(), &dirs, &used_mounts, &targets)?;
+        let prepared = self.build(w, state.as_ref(), &dirs, &used_mounts, &mut targets)?;
         let slots: usize = prepared.containers.iter().map(Vec::len).sum();
         eprintln!(
             "[BUILD] {}, {label}: {slots} container slot(s) and {} stock slot(s) ({} of them unused by the game) aligned, XXH3-64 verified, in {:.2}s",
@@ -130,7 +135,7 @@ impl<'a> Applier<'a> {
                 let of = cw.wad_path.replace(['/', '\\'], "_");
                 dirs.built.join(format!("s{}_{}{k}_{}_{of}", w.stack_idx, w.part.tag, cw.patch))
             });
-            targets.push(Target { mount, cw, joined, file });
+            targets.push(Target { mount, cw, joined, file, identity: None });
         }
         Ok(targets)
     }
@@ -201,11 +206,17 @@ impl<'a> Applier<'a> {
         state: Option<&ActiveState>,
         dirs: &StateDirs,
         used_mounts: &HashSet<String>,
-        targets: &[Target],
+        targets: &mut [Target],
     ) -> Result<PreparedPart> {
+        for t in targets.iter_mut().filter(|t| !t.joined) {
+            if let Some(built) = w.shelf.take(w.number, &t.cw.id) {
+                t.identity = built.move_to(&t.file).is_ok().then(|| (built.sha256.clone(), built.layout.clone()));
+            }
+        }
+        let targets = &*targets;
         let new: Vec<(PathBuf, &Path)> = targets
             .iter()
-            .filter(|t| !t.joined)
+            .filter(|t| !t.joined && t.identity.is_none())
             .map(|t| Ok((ensure_container_cached(&dirs.cache, t.cw)?, t.file.as_path())))
             .collect::<Result<_>>()?;
         // The bytes are made while the new containers are copied.
@@ -220,7 +231,10 @@ impl<'a> Applier<'a> {
             self.check_slots(state, targets, &prepared, dirs)?;
             let patched = wads_with_patched_slots(state, self.dry_slots.iter().map(|(w, _)| w));
             check_mounts_and_patches(targets, &prepared.patches, used_mounts, &patched)?;
-            for (t, writes) in targets.iter().zip(&prepared.containers).filter(|(t, _)| !t.joined) {
+            for (t, writes) in targets.iter().zip(&prepared.containers) {
+                if t.joined || t.identity.is_some() {
+                    continue;
+                }
                 write_slots_in_place(&t.file, &slot_bytes(writes))?;
             }
             for p in &mut prepared.patches {
@@ -298,6 +312,7 @@ impl<'a> Applier<'a> {
                 target_rel: t.mount.clone(),
                 container_id: t.cw.id.clone(),
                 built_path: t.file.clone(),
+                identity: t.identity.clone(),
                 used_offsets: writes.iter().map(|w| w.off).collect(),
             };
             let name = backup_name(format!("replaced_{k}.wad.bak"));

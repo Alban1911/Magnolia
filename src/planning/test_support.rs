@@ -16,6 +16,7 @@ pub(crate) fn loaded_mod(entries: Vec<ModEntry>) -> LoadedMod {
         entries,
         game_data_yaml: None,
         thumbnail: None,
+        background: None,
         ignored_files: Vec::new(),
     }
 }

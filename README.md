@@ -55,7 +55,11 @@ same publisher, installs it and opens Magnolia again. A copy that no setup insta
 - **The first start and the first one after a League update take longer**: Magnolia reads the game's files once, in under
   a minute on an SSD and in some minutes on a hard disk. The button at the top shows how far it is.
 - **A skin mod shows on the skins it was made for**: most replace the default skin of the champion, some every skin.
+- **The loading screen and the scoreboard show the skin's name**, as it is called in Magnolia. The chat keeps that of the
+  champion. A mod for several skins gives all of them its name; one for several champions, none. Only you see it. Magnolia
+  prepares this in the background the first time, and again after a League update.
 - **Search** (Ctrl+F) finds mods by name, author or champion, in the category that is open.
+- **Champ Select** (the switch at the top) shows your custom skins in the League client: see [below](#skins-in-champion-select).
 - The gear on a mod's card renames it, changes its category and shows its notes.
 
 ## What to expect
@@ -90,6 +94,34 @@ it a second time. Leave the patcher on: Magnolia notices, and puts your mods in 
 same goes for League updates. If something looks wrong in the game, stop the patcher, or use *Repair* in the Riot client:
 it brings back the stock files.
 
+### Skins in champion select
+
+With **Champ Select** on, the skins you turned on in Magnolia appear in the champion select of the League client, after the
+official ones. Pick one there, and only that one goes into the game; the others are only offered. A skin set to *Always* is
+in the game whether you pick it or not. You choose that on
+its picture: *Off*, *Champ Select* or *Always*.
+
+- The patcher starts by itself with it, and again when you open Magnolia: skins set to *Always* and your other mods, such
+  as maps, go in without waiting for a pick, as soon as the League client is open. If you stop the patcher, they stay out
+  until you start it again or pick a skin.
+- A custom skin replaces an official one. It is offered when you own one it replaces; the base skin counts.
+- Magnolia prepares the custom skins of your champion while you choose, which takes some memory and processor time then. A
+  pick is in the game within about a second; one made before its skin is prepared takes a few seconds.
+- A prepared skin can be picked, or taken back, until two seconds before the end of champion select; any other until ten
+  seconds before it, or four in a short one. If it can't be installed, the official skin is selected again, and
+  Magnolia says why.
+- It works in modes with a normal champion select. Swiftplay has none.
+- **Windows asks for your permission** when you turn it on, and at each start of Magnolia while it is on. Magnolia registers
+  itself for the start of the League client, and takes that out again when it closes. Until then, League may not start for
+  another Windows user of the same PC.
+- The window of an open League client starts again, once when you turn this on and once when you turn it off or close
+  Magnolia, so that nothing of Magnolia stays in it. That never happens in a queue, champion select or match: Magnolia waits
+  until you are out of it, in the background if you closed it.
+
+This is the only part of Magnolia that runs inside a program of Riot: it loads `magnolia_client.dll` into the **League
+client**, never into the game. Other tools that do the same, such as Pengu Loader, can't be on at the same time. Leave it off
+if you don't want that; everything else works without it.
+
 ### Limits
 
 - Space is limited. When a set of mods needs more than there is, the newest ones that don't fit are turned off, with the
@@ -117,12 +149,15 @@ Magnolia connects to:
   with *Also search newer patches*;
 - **Google Fonts** for the font of the window.
 
+With *Champ Select* on, it also talks to the League client on your PC.
+
 It never uploads your mods or anything about you.
 
 ## More
 
 - [How League's WADs behave](docs/wad-findings.md): the findings, each with its proof
 - [How it works](docs/how-it-works.md): what Magnolia does with them
+- [Work of others](THIRD_PARTY.md) that Magnolia builds on
 - [Contributing](CONTRIBUTING.md): report a mod that doesn't work, build, change the code
 - [MIT license](LICENSE)
 

@@ -9,6 +9,9 @@ use magnolia::log;
 use std::path::PathBuf;
 
 fn main() {
+    if let Some(code) = magnolia::ui::carousel::run_as_helper() {
+        std::process::exit(code);
+    }
     if !single_instance::claim_single_instance() {
         return;
     }

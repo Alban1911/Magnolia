@@ -30,12 +30,12 @@ struct Rescue {
 impl Planner<'_, '_> {
     /// Takes the files the game could not load out of the plan. `one_chunk`: the files that move only
     /// because their stock slot also holds another file of the mod. Returns, for the relocated files,
-    /// what keeps loading the stock copy.
+    /// what keeps loading the stock copy, and those among them that files which are no BINs load.
     pub(super) fn leave_out_unreachable(
         &mut self,
         mut named: Named,
         one_chunk: &HashSet<FileKey>,
-    ) -> HashMap<FileKey, Vec<String>> {
+    ) -> (HashMap<FileKey, Vec<String>>, HashSet<FileKey>) {
         let mut live = self.loadable(&named.by_stock);
         let not_written = self.rescue_fixed_textures(&mut live, &mut named, one_chunk);
         named.refusals.retain(|t, _| live[*t]);
@@ -43,6 +43,8 @@ impl Planner<'_, '_> {
         let had_referrers: HashSet<FileKey> =
             files.iter().filter(|f| !f.referrers.is_empty()).map(|f| f.key()).collect();
         let kept_original = self.kept_original(&named, &live);
+        let by_fixed: HashSet<FileKey> =
+            named.fixed.keys().filter(|t| live[**t]).map(|&t| self.plan.files[t].key()).collect();
         let mut out: Vec<usize> = (0..live.len()).filter(|t| !live[*t] && !not_written.contains(t)).collect();
         for &t in &out {
             self.leave_out(t, &mut named, one_chunk);
@@ -65,7 +67,7 @@ impl Planner<'_, '_> {
             self.keep_subchunked_textures();
         }
         self.drop_useless_bins();
-        kept_original
+        (kept_original, by_fixed)
     }
 
     /// Textures only files that are no BINs name (compiled Lua scripts, mapgeo, legacy particles). Those read

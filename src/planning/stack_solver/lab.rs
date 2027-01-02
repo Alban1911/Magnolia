@@ -8,7 +8,7 @@ use super::env::StackEnv;
 use super::open::{OpenMod, OpenPart, PlannedMod};
 use super::view::PoolView;
 use super::{solve_and, solve_opened, ModConditions, ModDescriptor, Opened, StackSolution};
-use crate::apply::state::{Applier, ApplyOutcome, ModDirectives};
+use crate::apply::state::{Applier, ApplyOutcome, ModDirectives, Shelf};
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::Path;
 use std::time::Instant;
@@ -115,7 +115,7 @@ pub(crate) fn replay<'p>(
     env: &StackEnv<'p>,
 ) -> Result<PlannedMod<'p>> {
     if !given.parts.iter().map(|p| p.part.clone()).eq(planners.iter().map(|p| p.kind.key())) {
-        bail!("internal error: '{}' does not split into the parts recorded for it", open.meta_name);
+        bail!("internal error: '{}' does not split into the parts recorded for it", open.about.meta_name);
     }
     let parts = planners
         .iter()
@@ -125,18 +125,18 @@ pub(crate) fn replay<'p>(
             let part = p
                 .planner
                 .plan(&view)
-                .with_context(|| format!("part '{}' of '{}' failed", p.kind.label(), open.meta_name))?;
+                .with_context(|| format!("part '{}' of '{}' failed", p.kind.label(), open.about.meta_name))?;
             if part.directives.normalized() != d.directives.normalized() {
                 bail!(
                     "internal error: planned again in the slots it was given, the {} of '{}' uses other ones",
                     p.kind.label(),
-                    open.meta_name
+                    open.about.meta_name
                 );
             }
             Ok((p.kind.clone(), part))
         })
         .collect::<Result<_>>()?;
-    Ok(PlannedMod { open, parts })
+    Ok(PlannedMod { about: open.about.clone(), parts, shelf: Shelf::default() })
 }
 
 fn dry_apply_all(

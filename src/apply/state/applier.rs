@@ -159,11 +159,17 @@ impl<'a> Applier<'a> {
     /// everything the mod wrote is rolled back. Afterwards the state records how the mod was
     /// applied ([`AppliedRecord`]) and the install's patch fingerprint.
     pub(crate) fn apply_mod(&mut self, index: &GameIndex, planned: &PlannedMod) -> Result<ApplyOutcome> {
-        let open = planned.open;
+        let open = &planned.about;
         let mod_path = open.desc.mod_path.to_string_lossy().into_owned();
-        let existing = load_state(&self.state_dir)?;
+        let mut existing = load_state(&self.state_dir)?;
         self.check_ready(existing.as_ref(), &open.desc.mod_path)?;
         check_parts_apart(&open.meta_name, &planned.parts)?;
+        let in_the_way =
+            |p: &PlannedPart| existing.as_ref().is_some_and(|st| names::are_in_the_way(st, index, &p.stock_writes));
+        if !self.dry_run && planned.parts.iter().any(|(_, p)| in_the_way(p)) {
+            hide_names(&self.state_dir)?;
+            existing = load_state(&self.state_dir)?;
+        }
         let locale = client_locale(index, &self.locale);
         let base = if self.dry_run {
             self.parts_written
@@ -179,6 +185,8 @@ impl<'a> Applier<'a> {
                 mod_name: &open.meta_name,
                 mod_path: &mod_path,
                 part,
+                number: i,
+                shelf: &planned.shelf,
                 stack_idx: base + i,
             };
             match self.write_part(&writing) {
@@ -212,7 +220,7 @@ impl<'a> Applier<'a> {
 
     /// Record in the state how `planned` was applied, without which files, and on which game version.
     fn record(&self, index: &GameIndex, planned: &PlannedMod, mod_path: &str, skipped: &[String]) -> Result<()> {
-        let open = planned.open;
+        let open = &planned.about;
         let parts = planned
             .parts
             .iter()
@@ -228,6 +236,7 @@ impl<'a> Applier<'a> {
             spare_used: open.spare_used.clone(),
             without: open.desc.without.clone(),
             under: open.desc.under.clone(),
+            named: open.desc.named.clone(),
             directives: ModDirectives { parts },
         };
         let Some(mut st) = load_state(&self.state_dir)? else { return Ok(()) };

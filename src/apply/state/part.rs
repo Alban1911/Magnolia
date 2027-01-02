@@ -65,10 +65,18 @@ pub(crate) trait PartPlanner: Send + Sync {
 }
 
 /// Exact bytes of a part, aligned and verified.
+#[derive(Clone)]
 pub(crate) struct PreparedPart {
     /// Per container of [`PlannedPart::directives`], its WADs with spare slots included.
     pub(crate) containers: Vec<Vec<SlotWrite>>,
     pub(crate) patches: Vec<StockSlotPatch>,
+}
+
+impl PreparedPart {
+    fn size(&self) -> usize {
+        let writes = self.containers.iter().flatten().map(|w| w.bytes.len());
+        writes.chain(self.patches.iter().map(|p| p.bytes.len())).sum()
+    }
 }
 
 /// See [`PartPlanner::plan`].
@@ -97,6 +105,29 @@ pub(crate) struct PlannedPart<'p> {
     /// One-line description of the plan.
     pub(crate) summary: String,
     pub(crate) prepare: Box<dyn Fn() -> Result<PreparedPart> + Send + Sync + 'p>,
+}
+
+impl PlannedPart<'_> {
+    /// The same part with its bytes made, and how many they are.
+    pub(crate) fn made(&self) -> Result<(PlannedPart<'static>, usize)> {
+        let bytes = (self.prepare)()?;
+        let size = bytes.size();
+        let part = PlannedPart {
+            label: self.label.clone(),
+            tag: self.tag.clone(),
+            items: self.items.clone(),
+            levels: self.levels.clone(),
+            shader_needs: self.shader_needs.clone(),
+            directives: self.directives.clone(),
+            stock_writes: self.stock_writes.clone(),
+            follows: self.follows.clone(),
+            warnings: self.warnings.clone(),
+            skipped: self.skipped.clone(),
+            summary: self.summary.clone(),
+            prepare: Box::new(move || Ok(bytes.clone())),
+        };
+        Ok((part, size))
+    }
 }
 
 /// One payload for a container slot.

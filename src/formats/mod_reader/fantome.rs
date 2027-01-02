@@ -47,6 +47,7 @@ struct Meta {
     meta: ModMetadata,
     game_data_yaml: Option<String>,
     thumbnail: Option<(String, Vec<u8>)>,
+    background: Option<(String, Vec<u8>)>,
     /// Paths by hash, from the lists in `META/hashes/`.
     known_paths: HashMap<u64, String>,
 }
@@ -64,7 +65,7 @@ struct Member {
 pub(super) fn load_fantome(path: &Path, archive_size: u64) -> Result<LoadedMod> {
     let mut zip = Zip::new(SharedFile::open(path)?).context("failed to open .fantome ZIP archive")?;
     let mut budget = SizeBudget::default();
-    let Meta { meta, game_data_yaml, thumbnail, known_paths } = read_meta(&mut zip, path, &mut budget)?;
+    let Meta { meta, game_data_yaml, thumbnail, background, known_paths } = read_meta(&mut zip, path, &mut budget)?;
     let (members, ignored_files) = list_members(&mut zip, &known_paths, &mut budget)?;
 
     // The loose files are read all at once, each packed WAD when its turn comes (its own files at once).
@@ -94,7 +95,7 @@ pub(super) fn load_fantome(path: &Path, archive_size: u64) -> Result<LoadedMod> 
             .with_context(|| format!("cannot read embedded WAD {}", m.name))?;
     }
 
-    Ok(LoadedMod { archive_size, meta, entries: entries.list, game_data_yaml, thumbnail, ignored_files })
+    Ok(LoadedMod { archive_size, meta, entries: entries.list, game_data_yaml, thumbnail, background, ignored_files })
 }
 
 fn read_meta(zip: &mut Zip, path: &Path, budget: &mut SizeBudget) -> Result<Meta> {
@@ -102,8 +103,10 @@ fn read_meta(zip: &mut Zip, path: &Path, budget: &mut SizeBudget) -> Result<Meta
         meta: ModMetadata::unnamed("fantome", path),
         game_data_yaml: None,
         thumbnail: None,
+        background: None,
         known_paths: HashMap::new(),
     };
+    let mut images = MetaImages::default();
     for i in 0..zip.len() {
         let zf = zip.by_index(i)?;
         if zf.is_dir() {
@@ -125,11 +128,9 @@ fn read_meta(zip: &mut Zip, path: &Path, budget: &mut SizeBudget) -> Result<Meta
             }
         } else if !lower.starts_with("meta/") {
             continue;
-        } else if let Some(ext) = image_ext(&lower).filter(|_| out.thumbnail.is_none()) {
+        } else if let Some((is_bg, rank, ext)) = images.wants(&lower, "meta/") {
             let buf = read_declared(zf, size, budget, &name)?;
-            if !buf.is_empty() {
-                out.thumbnail = Some((ext.to_string(), buf));
-            }
+            images.insert(is_bg, rank, ext, buf);
         } else if lower.starts_with("meta/hashes/") && lower.ends_with(".txt") {
             let raw = read_declared(zf, size, budget, &name)?;
             for line in String::from_utf8_lossy(&raw).lines() {
@@ -141,6 +142,7 @@ fn read_meta(zip: &mut Zip, path: &Path, budget: &mut SizeBudget) -> Result<Meta
             }
         }
     }
+    (out.thumbnail, out.background) = images.finish();
     Ok(out)
 }
 

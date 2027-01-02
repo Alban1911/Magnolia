@@ -3,6 +3,7 @@
 use crate::formats::textures::{downscale_for_slot, lossless_shrink_for_slot, tex_to_dds};
 use crate::formats::wad::{self, TocEntry};
 use crate::game::index::GameIndex;
+use crate::game::livecheck::is_boot_wad;
 use crate::packing::fit::memo::frame_len;
 use crate::packing::fit::{
     fit, fit_slot, may_fit_tighter, slow_levels, BinGrowth, NoFit, PayloadKind, PayloadSize, SlotDims, MEASURE_LEVEL,
@@ -115,6 +116,17 @@ pub(super) fn resize_in_place_deep(
     data: &[u8],
 ) -> Option<(Vec<u8>, i32)> {
     resize_in_place_levels(index, wad_rel, entry, data, &[MEASURE_LEVEL, TIGHT_LEVEL, 22])
+}
+
+/// A texture that moves, as it can still be written to its own stock slot `entry` for the files that do not follow
+/// it there (compiled Lua scripts): encoded again, as little smaller as that takes. `None`: no texture, it does not
+/// fit even so, or the slot holds other files too.
+pub fn copy_in_place(index: &GameIndex, wad_rel: &str, entry: &TocEntry, data: &[u8]) -> Option<(Vec<u8>, i32)> {
+    let writable = matches!(entry.typ, wad::TYPE_RAW | wad::TYPE_ZSTD) && !is_boot_wad(wad_rel);
+    if !writable || !PayloadKind::detect(data).is_texture() || index.chunk_aliases(wad_rel, entry).ok()?.len() > 1 {
+        return None;
+    }
+    resize_in_place_deep(index, wad_rel, entry, data)
 }
 
 fn resize_in_place_levels(

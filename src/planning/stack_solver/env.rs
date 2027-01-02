@@ -193,7 +193,7 @@ impl<'a> StackEnv<'a> {
 
     pub(super) fn keep(&self, open: OpenMod) {
         if let Some(kept) = &self.kept {
-            kept.lock().unwrap().insert(open.desc.id.clone(), open);
+            kept.lock().unwrap().insert(open.about.desc.id.clone(), open);
         }
     }
 
@@ -201,7 +201,7 @@ impl<'a> StackEnv<'a> {
     pub(super) fn open(&self, desc: &ModDescriptor) -> Result<OpenMod> {
         let kept = self.kept.as_ref().and_then(|k| k.lock().unwrap().remove(&desc.id));
         match kept {
-            Some(o) if o.desc == *desc && o.content == desc.content_id() => Ok(o),
+            Some(o) if o.about.desc == *desc && o.about.content == desc.content_id() => Ok(o),
             _ => OpenMod::open(desc, self),
         }
     }

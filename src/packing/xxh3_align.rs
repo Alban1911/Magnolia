@@ -734,13 +734,7 @@ pub fn align_zstd_slot_from(payload: &[u8], slot_csz: usize, slot_ck: u64, min_l
         )
     })?;
 
-    let skip_payload_len = (slot_csz - frame.len() - 8) as u32;
-    let mut prefix = Vec::with_capacity(frame.len() + 8);
-    prefix.extend_from_slice(&frame);
-    prefix.extend_from_slice(&SKIP_MAGIC.to_le_bytes());
-    prefix.extend_from_slice(&skip_payload_len.to_le_bytes());
-
-    let aligned = solve_xxh3_64_suffix(&prefix, slot_csz, slot_ck)?;
+    let aligned = align_zstd_frame(&frame, slot_csz, slot_ck)?;
 
     // Roundtrip check: zstd multi-frame decode must yield exact payload
     let mut dec = zstd::stream::read::Decoder::new(Cursor::new(&aligned))?;
@@ -750,6 +744,21 @@ pub fn align_zstd_slot_from(payload: &[u8], slot_csz: usize, slot_ck: u64, min_l
         bail!("aligned zstd chunk failed decompression roundtrip check");
     }
     Ok(aligned)
+}
+
+/// The zstd frame `frame`, filled up with a skippable one to exactly `(slot_csz, slot_ck)`.
+pub(crate) fn align_zstd_frame(frame: &[u8], slot_csz: usize, slot_ck: u64) -> Result<Vec<u8>> {
+    let budget = prefix_budget(slot_csz);
+    if frame.len() + 8 > budget {
+        bail!("a frame of {} B does not fit slot csz={slot_csz} (budget={budget})", frame.len());
+    }
+    let skip_payload_len = (slot_csz - frame.len() - 8) as u32;
+    let mut prefix = Vec::with_capacity(frame.len() + 8);
+    prefix.extend_from_slice(frame);
+    prefix.extend_from_slice(&SKIP_MAGIC.to_le_bytes());
+    prefix.extend_from_slice(&skip_payload_len.to_le_bytes());
+
+    solve_xxh3_64_suffix(&prefix, slot_csz, slot_ck)
 }
 
 /// Align an uncompressed payload into a `type 0` (raw) WAD slot of exact `(slot_usz, slot_ck)`.

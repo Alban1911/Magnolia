@@ -1,5 +1,5 @@
 //! Applying mods: what each kind of part of a mod writes ([`skin`], [`map`], [`ui`], [`shaders`],
-//! [`generic`]), and how it gets on and off the game ([`state`]).
+//! [`generic`]), the names skins have in the game ([`names`]), and how it gets on and off the game ([`state`]).
 
 use crate::files::norm_path;
 use crate::formats::gamedata::GameDataModule;
@@ -8,6 +8,7 @@ use xxhash_rust::xxh64::xxh64;
 
 pub(crate) mod generic;
 pub(crate) mod map;
+pub(crate) mod names;
 pub(crate) mod shaders;
 pub(crate) mod skin;
 pub mod state;

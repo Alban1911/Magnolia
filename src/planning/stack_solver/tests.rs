@@ -63,6 +63,7 @@ fn cond(id: &str, parts: Vec<PartConditions>) -> ModConditions {
         quality_matters: false,
         without: Vec::new(),
         under: Vec::new(),
+        named: None,
         files: (0, 0),
         parts,
         locks,

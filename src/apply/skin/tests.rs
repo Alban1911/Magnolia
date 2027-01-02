@@ -7,6 +7,7 @@ use crate::catalog::{Catalog, ContainerSlot, ContainerWad};
 use crate::files::norm_path;
 use crate::formats::mod_reader::{LoadedMod, ModEntry};
 use crate::formats::propbin::{fnv1a_32, is_prop_like, object_hash, PropBin, KIND_STRING, KIND_U64};
+use crate::formats::textures::tests::tiny_tex;
 use crate::formats::wad;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::{test_support::register_catalog, ContainerStore};
@@ -241,10 +242,10 @@ fn placement_decisions_on_synthetic_install() {
     // The new file nothing references is not the skin's: it is left to the file-override part.
     let claim = skin_claim(&full, "testchamp", "fr_FR", &index).unwrap().0;
     assert_eq!(claim, vec![0, 1, 2, 3]);
-    let err = SkinPart::new(&full, "testchamp", &index, &env.live).err().unwrap();
+    let err = SkinPart::new(&full, "testchamp", &index, &env.live, false).err().unwrap();
     assert!(format!("{err:#}").contains("internal partition error"), "{err:#}");
     let loaded = full.subset(&claim);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
     assert!(part.an.leftover_entries.is_empty());
     let view = view_of(&part, &env).unwrap();
     let plan = part.place(&view).unwrap();
@@ -337,7 +338,7 @@ fn identical_files_share_one_slot() {
     full.entries.push(own(&tex, dds(2_000, 4)));
     full.entries.extend(banks.iter().map(|b| own(b, bank(700))));
     let loaded = skin_of(&full, &index);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
     let view = view_of(&part, &env).unwrap();
     let plan = part.place(&view).unwrap();
     assert_eq!(plan.relocated, 7, "body, new_glow twice, other, third.tex, two banks");
@@ -377,7 +378,7 @@ fn a_shared_container_is_used_around_the_slots_already_held() {
     let env = StackEnv::new(&index, &catalog, "fr_FR");
     let full = test_mod(SKIN0);
     let loaded = skin_of(&full, &index);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
 
     // Nothing mounted: the plan the others are compared with.
     let first: HashSet<u64> = placed(&part, &env).unwrap().fills.iter().map(|f| f.slot_hash).collect();
@@ -404,6 +405,46 @@ fn a_shared_container_is_used_around_the_slots_already_held() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A texture that moves for the BINs of the champion and that a script names too: its slot gets a smaller copy, and
+/// nothing keeps the original. Not when no lower quality is allowed.
+#[test]
+fn a_moved_texture_goes_to_its_slot_too_for_scripts() {
+    let catalog = test_catalog();
+    register_catalog(&catalog);
+    let icon = "assets/characters/testchamp/hud/icon.dds";
+    // A picture that is not all one colour: its slot has room for another one.
+    let header = tiny_tex(32, 32)[..12].to_vec();
+    let stock = [header, noise(b"", tiny_tex(32, 32).len() - 12, 5)].concat();
+    let root = fake_install_with("script_copy", vec![(icon, stock)]);
+    let mut lua = b"\x1bLuaQ\x00\x01\x04\x00\x00".to_vec();
+    lua.extend_from_slice(b"ASSETS/Characters/Testchamp/HUD/Icon.dds\x00");
+    write_wad(&root.join("DATA/FINAL/Scripts.wad.client"), &[("data/buffs/testchamp_buff.luaobj", lua)]);
+    let index = GameIndex::build(&root).unwrap();
+    let env = StackEnv::new(&index, &catalog, "fr_FR");
+    let mut full = test_mod(SKIN0);
+    // Smooth, as an icon is next to noise: it fits at the size of the game's.
+    let mut big = tiny_tex(128, 128);
+    big[12..].fill(0);
+    full.entries.push(own(icon, big.clone()));
+    let loaded = skin_of(&full, &index);
+    let plan = |lossless| {
+        let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, lossless).unwrap();
+        assert!(part.quality_matters());
+        // Made to the last byte.
+        part.plan(&view_of(&part, &env).unwrap()).unwrap().made().unwrap();
+        placed(&part, &env).unwrap()
+    };
+    let with = plan(false);
+    assert!(with.fills.iter().any(|f| f.payload.bytes(&loaded) == big), "the BINs get it as it is");
+    let copy = write_of(&with.stock_writes, icon).expect("the script gets a smaller one");
+    assert_eq!((copy.kind, copy.payload.bytes(&loaded).len()), (WriteKind::InPlace, tiny_tex(32, 32).len()));
+    let kept = |p: &SkinPlan| p.warnings.iter().any(|w| w.contains("do not follow the move"));
+    assert!(!kept(&with) && with.warnings.iter().any(|w| w.contains("1 moved texture(s)")), "{:?}", with.warnings);
+    let without = plan(true);
+    assert!(write_of(&without.stock_writes, icon).is_none() && kept(&without), "{:?}", without.warnings);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// The referrers of a relocated file are searched in every WAD of the played modes
 /// (`overrides::relocation_referrers_many`): an every-game BIN that names the champion's body
 /// texture is rewritten with the champion's BINs; a buff script (compiled Lua, not a BIN)
@@ -426,7 +467,7 @@ fn skin_relocation_follows_referrers_in_every_played_wad() {
         let index = GameIndex::build(&root).unwrap();
         let env = StackEnv::new(&index, &catalog, "fr_FR");
         let loaded = skin_of(&full, &index);
-        let plan = SkinPart::new(&loaded, "testchamp", &index, &env.live).and_then(|part| placed(&part, &env));
+        let plan = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).and_then(|part| placed(&part, &env));
         std::fs::remove_dir_all(&root).ok();
         plan
     };
@@ -511,7 +552,7 @@ fn every_skin_goes_to_its_own_slot() {
     let (claim, unused) = skin_claim(&full, "testchamp", "fr_FR", &index).unwrap();
     assert_eq!((claim, unused), (vec![0, 1, 2, 3, 5, 6, 7], vec![nine, nine + 1]));
     let loaded = skin_of(&full, &index);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
     assert_eq!(part.an.skins, [("testchamp".to_string(), 0), ("testchamp".to_string(), 1)]);
     assert!(part.notes.iter().any(|n| n.contains("1 of its skins are not in this game version")), "{:?}", part.notes);
     let plan = placed(&part, &env).expect("a plan");
@@ -572,7 +613,7 @@ fn sub_character_skin_bins_join_their_champion() {
 
     // The pet's BIN goes into its stock slot; the game has no skin 3 of the pet.
     let loaded = full.subset(&split.entries[0]);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &stack.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &stack.live, false).unwrap();
     assert_eq!(part.an.skins, [("testchamp".to_string(), 1), ("testchamppet".to_string(), 1)]);
     let plan = placed(&part, &stack).expect("a plan");
     let w = write_of(&plan.stock_writes, PET1).expect("a write into the stock pet skin1 slot");
@@ -630,7 +671,7 @@ fn a_companion_without_room_for_a_stub_is_loaded_around_its_stock_bin() {
         register_catalog(&catalog);
         let env = StackEnv::new(&index, &catalog, "fr_FR");
         let loaded = skin_of(&m, &index);
-        let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+        let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
         let view = view_of(&part, &env).unwrap();
         part.plan(&view).expect("passes the checks before a write");
         let plan = part.place(&view).unwrap();
@@ -715,7 +756,7 @@ fn a_companion_with_little_room_gets_a_small_stub() {
     register_catalog(&catalog);
     let env = StackEnv::new(&index, &catalog, "fr_FR");
     let loaded = skin_of(&m, &index);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
     let view = view_of(&part, &env).unwrap();
     part.plan(&view).expect("passes the checks before a write");
     let plan = part.place(&view).unwrap();
@@ -772,7 +813,7 @@ fn skin_pulls_referencing_stock_bank() {
         entry("Testchamp.fr_FR.wad.client", VO_EV, big_vo),
     ]);
     let loaded = skin_of(&m, &index);
-    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live).unwrap();
+    let part = SkinPart::new(&loaded, "testchamp", &index, &env.live, false).unwrap();
     let view = view_of(&part, &env).unwrap();
     let planned = part.plan(&view).expect("referencing stock bank is pulled in cleanly");
     let plan = part.place(&view).unwrap();

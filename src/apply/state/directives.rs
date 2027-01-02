@@ -71,7 +71,7 @@ impl ModDirectives {
 /// Version of what is written for given directives, part of every [`AppliedRecord`]: a mod applied
 /// by another version is applied again at the next sync. Bump it when the files written for the same
 /// mod and directives change.
-pub(super) const APPLIER_VERSION: u32 = 12;
+pub(super) const APPLIER_VERSION: u32 = 13;
 
 /// How one mod was applied, recorded per mod in the state. The GUI re-applies a mod only when the
 /// record is not current any more ([`AppliedRecord::is_current`]).
@@ -104,6 +104,9 @@ pub(crate) struct AppliedRecord {
     /// The files of the mods it was installed on top of, as one mod with it (`ModDescriptor::under`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<PathBuf>,
+    /// `ModDescriptor::named` when it was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<String>,
 }
 
 impl AppliedRecord {

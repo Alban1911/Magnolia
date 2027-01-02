@@ -4,9 +4,10 @@ use super::env::StackEnv;
 use super::{join, LooseFile, ModConditions, ModDescriptor, PartConditions};
 use crate::apply::generic::GenericPart;
 use crate::apply::map::{bake, targets_name, MapPart};
+use crate::apply::names::{keep_champion_name, record_hash};
 use crate::apply::shaders::ShaderPart;
 use crate::apply::skin::SkinPart;
-use crate::apply::state::{PartPlanner, PartRequirements, PlannedPart};
+use crate::apply::state::{PartPlanner, PartRequirements, PlannedPart, Shelf};
 use crate::apply::ui::UiPart;
 use crate::files::norm_path;
 use crate::formats::gamedata::GameDataModule;
@@ -29,8 +30,9 @@ use locks::loose_files;
 /// The context of an error about the mod archive itself.
 pub(crate) const UNREADABLE: &str = "the mod file cannot be read";
 
-/// A mod archive read once: the parts planned from it borrow its files.
-pub(crate) struct OpenMod {
+/// What is recorded and said about a mod that is written.
+#[derive(Debug, Clone)]
+pub(crate) struct AboutOpen {
     pub(crate) desc: ModDescriptor,
     /// Name in the mod's own metadata.
     pub(crate) meta_name: String,
@@ -39,9 +41,14 @@ pub(crate) struct OpenMod {
     /// What was done to its files before planning (`planning::prepare`), and notes about the mod as
     /// a whole.
     pub(crate) notes: Vec<String>,
-    repairs: Repairs,
     /// See [`ModConditions::spare_used`].
     pub(crate) spare_used: Vec<u64>,
+}
+
+/// A mod archive read once: the parts planned from it borrow its files.
+pub(crate) struct OpenMod {
+    pub(crate) about: AboutOpen,
+    repairs: Repairs,
     modules: Vec<GameDataModule>,
     /// The BINs of `modules` (path hashes) that are edited as they are in the game: the mod brings no file
     /// of its own for them.
@@ -92,9 +99,26 @@ fn needs_baking(loaded: &LoadedMod, split: &ModSplit, env: &StackEnv, excluded: 
 
 /// A mod planned to its last byte, ready to be written (`apply::state::Applier::apply_mod`).
 pub(crate) struct PlannedMod<'p> {
-    pub(crate) open: &'p OpenMod,
+    pub(crate) about: AboutOpen,
     /// In dispatch order.
     pub(crate) parts: Vec<(PartKind, PlannedPart<'p>)>,
+    /// Its containers, as far as they are built already.
+    pub(crate) shelf: Shelf,
+}
+
+impl PlannedMod<'_> {
+    /// The same mod with its bytes made, which needs neither its archive nor the plan any more, and how many
+    /// they are.
+    pub(crate) fn made(&self) -> Result<(PlannedMod<'static>, usize)> {
+        let mut size = 0;
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for (kind, part) in &self.parts {
+            let (part, bytes) = part.made()?;
+            size += bytes;
+            parts.push((kind.clone(), part));
+        }
+        Ok((PlannedMod { about: self.about.clone(), parts, shelf: Shelf::default() }, size))
+    }
 }
 
 impl OpenMod {
@@ -117,6 +141,9 @@ impl OpenMod {
             );
         }
         notes.extend(small_copies);
+        if let Some(champion) = &desc.named {
+            keep_champion_name(&mut loaded, env.index, champion)?;
+        }
         let t2 = Instant::now();
         let claims =
             ClaimEnv { index: env.index, catalog: env.catalog, locale: env.locale(), not_stock: &env.live.not_stock };
@@ -125,6 +152,9 @@ impl OpenMod {
         };
         let mut split = parts_of(&loaded)?;
         let modules = split.parts.modules.clone();
+        if desc.named.as_ref().is_some_and(|c| modules.iter().any(|m| m.target_hash == record_hash(c))) {
+            bail!("'{}' edits the record of its champion itself", desc.name);
+        }
         let mut edited: HashSet<u64> = modules.iter().map(|m| m.target_hash).collect();
         loaded.entries.iter().for_each(|e| {
             edited.remove(&e.path_hash);
@@ -215,12 +245,8 @@ impl OpenMod {
             t2.elapsed().as_secs_f64()
         );
         Ok(OpenMod {
-            desc: desc.clone(),
-            meta_name: loaded.meta.name,
-            content,
+            about: AboutOpen { desc: desc.clone(), meta_name: loaded.meta.name, content, notes, spare_used },
             repairs,
-            notes,
-            spare_used,
             modules,
             edited,
             parts,
@@ -247,7 +273,9 @@ impl OpenMod {
                 let planner: Result<Box<dyn PartPlanner + 'm>> = (|| {
                     Ok(match &p.kind {
                         PartKind::Skin { champion } => {
-                            Box::new(SkinPart::new(&p.loaded, champion, index, live)?) as Box<dyn PartPlanner + 'm>
+                            let lossless = self.about.desc.lossless;
+                            Box::new(SkinPart::new(&p.loaded, champion, index, live, lossless)?)
+                                as Box<dyn PartPlanner + 'm>
                         }
                         PartKind::MapGameData => Box::new(MapPart::new(&p.loaded, self.modules.clone(), index, live)?),
                         PartKind::UiGameData => {
@@ -257,24 +285,24 @@ impl OpenMod {
                             &p.loaded,
                             p.shaders.clone(),
                             env.spare_shaders(),
-                            &self.spare_used,
+                            &self.about.spare_used,
                         )?),
                         PartKind::Generic => Box::new(GenericPart::new(
                             &p.loaded,
                             p.external_refs.clone(),
                             self.shader_keys.iter().cloned().collect(),
-                            self.desc.lossless,
+                            self.about.desc.lossless,
                             index,
                             live,
                             env.catalog,
                         )?),
                     })
                 })();
-                let planner =
-                    planner.with_context(|| format!("'{}': cannot plan the {}", self.desc.name, p.kind.label()))?;
+                let planner = planner
+                    .with_context(|| format!("'{}': cannot plan the {}", self.about.desc.name, p.kind.label()))?;
                 eprintln!(
                     "[OPEN ] '{}': {} analyzed in {:.2}s",
-                    self.meta_name,
+                    self.about.meta_name,
                     p.kind.label(),
                     t.elapsed().as_secs_f64()
                 );
@@ -285,7 +313,7 @@ impl OpenMod {
 
     /// What applying the mod needs: every part planned in all the slots there could ever be.
     pub(crate) fn conditions(&self, planners: &[OpenPart], env: &StackEnv) -> Result<ModConditions> {
-        let desc = &self.desc;
+        let desc = &self.about.desc;
         let mut parts = Vec::with_capacity(planners.len());
         let mut renamed: HashSet<String> = HashSet::new();
         let mut follows: HashSet<(String, u32)> = HashSet::new();
@@ -332,7 +360,7 @@ impl OpenMod {
         }
         let locks = self.locks(&parts, &follows, env)?;
         let mut warnings: Vec<String> = Vec::new();
-        for w in parts.iter().flat_map(|p| &p.requirements.warnings).chain(&self.notes) {
+        for w in parts.iter().flat_map(|p| &p.requirements.warnings).chain(&self.about.notes) {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
             }
@@ -346,10 +374,11 @@ impl OpenMod {
             quality_matters: planners.iter().any(|p| p.planner.quality_matters()),
             without: desc.without.clone(),
             under: desc.under.clone(),
+            named: desc.named.clone(),
             files: self.files,
             parts,
             locks,
-            spare_used: self.spare_used.clone(),
+            spare_used: self.about.spare_used.clone(),
             repairs: self.repairs,
             warnings,
         })

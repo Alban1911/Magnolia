@@ -212,6 +212,24 @@ fn fantome_case_insensitive_prefix_and_ignored_files() {
     assert!(m.ignored_files.iter().any(|s| s.starts_with("WAD/readme.txt")));
 }
 
+#[test]
+fn fantome_meta_images_prefer_background_and_image_png() {
+    let bytes = fantome(&[
+        ("META/info.json", br#"{"Name":"MetaImgs"}"#),
+        ("META/other.png", b"OTHER_PNG"),
+        ("META/image.jpg", b"IMAGE_JPG"),
+        ("META/image.png", b"IMAGE_PNG"),
+        ("META/background.jpg", b"BG_JPG"),
+        ("META/background.png", b"BG_PNG"),
+    ]);
+    let p = temp_file("meta_imgs.fantome", &bytes);
+    let m = load_mod(&p);
+    let _ = std::fs::remove_file(&p);
+    let m = m.unwrap();
+    assert_eq!(m.background, Some(("png".into(), b"BG_PNG".to_vec())));
+    assert_eq!(m.thumbnail, Some(("png".into(), b"IMAGE_PNG".to_vec())));
+}
+
 fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("magnolia_mod_reader_{name}_{}", std::process::id()));
     std::fs::write(&p, bytes).unwrap();

@@ -130,7 +130,7 @@ pub fn run(app: App) -> ! {
         .expect("failed to initialize Windows WebView2");
 
     let mut maximized = false;
-    // The window was closed and the patcher is being stopped.
+    // The window was closed, and what has to be done before the app closes is under way.
     let mut closing = false;
     // It could not be: the next time, the app closes all the same.
     let mut failed = false;
@@ -142,17 +142,17 @@ pub fn run(app: App) -> ! {
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. }
             | Event::UserEvent(UserEvent::Control(Control::Close)) => {
-                if failed || !app.has_to_stop() {
+                if failed || !app.has_to_finish() {
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
                 show(handle, SW_HIDE);
                 if !closing {
                     closing = true;
-                    log::info("closing: stopping the patcher first");
+                    log::info("closing: stopping the patcher and leaving the League client first");
                     let (app, proxy) = (app.clone(), proxy_close.clone());
                     std::thread::spawn(move || {
-                        let stopped = app.stop(|| !is_shown(handle));
+                        let stopped = app.close(|| !is_shown(handle));
                         let _ = proxy.send_event(UserEvent::Stopped(stopped));
                     });
                 }
@@ -166,7 +166,10 @@ pub fn run(app: App) -> ! {
                         window.set_focus();
                     }
                     // Started again meanwhile: the window stays.
-                    Stopped::Yes | Stopped::Cancelled if is_shown(handle) => log::info("opened again"),
+                    Stopped::Yes | Stopped::Cancelled if is_shown(handle) => {
+                        app.stay_open(stopped);
+                        log::info("opened again");
+                    }
                     Stopped::Yes => *control_flow = ControlFlow::Exit,
                     // Started again and closed again.
                     Stopped::Cancelled => {
@@ -203,6 +206,7 @@ pub fn run(app: App) -> ! {
                 }
             }
             Event::LoopDestroyed => {
+                app.leave_champ_select();
                 log::info("closed");
                 app.run_setup();
             }

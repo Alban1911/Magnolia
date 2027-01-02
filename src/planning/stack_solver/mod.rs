@@ -60,6 +60,9 @@ pub struct ModDescriptor {
     pub without: Vec<u64>,
     /// The files of the mods it is installed on top of, as one mod with it ([`join`]): the newest first.
     pub under: Vec<PathBuf>,
+    /// The champion whose base skin gets the name of the mod where the game shows one: its record then keeps the
+    /// champion's own name for the chat (`apply::names`).
+    pub named: Option<String>,
 }
 
 impl ModDescriptor {
@@ -145,6 +148,9 @@ pub struct ModConditions {
     /// See [`ModDescriptor::under`].
     #[serde(default)]
     pub under: Vec<PathBuf>,
+    /// See [`ModDescriptor::named`].
+    #[serde(default)]
+    pub named: Option<String>,
     /// The files of the mod, those it goes without included: how many, and their size.
     #[serde(default)]
     pub files: (usize, u64),
@@ -174,6 +180,7 @@ impl ModConditions {
             lossless: self.lossless,
             without: self.without.clone(),
             under: self.under.clone(),
+            named: self.named.clone(),
         }
     }
 }

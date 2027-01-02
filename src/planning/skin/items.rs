@@ -9,7 +9,7 @@ use crate::game::index::{Readers, StockBinRef};
 use crate::packing::fit::{bank_ref_growth, NoFit, PayloadKind};
 use crate::packing::pathsynth::{MAX_BANK_STEM, MIN_BANK_STEM};
 use crate::planning::asset::FileOrigin;
-use crate::planning::overrides::{bank_id, in_place_fit_grown, referencing_banks};
+use crate::planning::overrides::{bank_id, copy_in_place, in_place_fit_grown, referencing_banks};
 
 /// See the module docs. Holds everything planning in some slots starts from.
 pub struct SkinItems {
@@ -23,6 +23,10 @@ pub struct SkinItems {
     pub(super) unchanged: usize,
     /// BINs to rewrite: the claimed mod BINs, and the stock BINs naming relocated files.
     pub(super) bins: Vec<BinJob>,
+    /// How many of the relocated textures are `in_place` too, smaller, for the files that are no BINs and name them.
+    pub(super) copies: usize,
+    /// Whether there are such textures, which is the user's choice (`PlanEnv::lossless`).
+    pub(crate) quality_matters: bool,
     /// Relocated files that files keeping the original also name, with those files (warning).
     pub(super) kept_original: Vec<(String, Vec<String>)>,
 }
@@ -464,11 +468,38 @@ fn check_reachable(an: &SkinAnalysis, items: &[Item], facts: &[Compared], refere
     )))
 }
 
+/// The relocated textures that files which are no BINs name too (compiled Lua scripts), as they fit their own stock
+/// slot (`overrides::copy_in_place`): those files look there.
+fn copies_for_fixed(input: &PlanInput, items: &[Item], cross: &HashMap<u64, RelocationReferrers>) -> Vec<StockWrite> {
+    let slots: HashMap<u64, &StockSlot> =
+        input.an.files.iter().filter_map(|f| Some((f.path_hash, f.own_slot.as_ref()?))).collect();
+    items
+        .par_iter()
+        .filter(|it| cross.get(&it.path_hash).is_some_and(|r| !r.kept_original.is_empty()))
+        .filter_map(|it| {
+            let own = slots.get(&it.path_hash)?;
+            let (bytes, level) = copy_in_place(input.index, &own.wad_rel, &own.entry, it.payload.bytes(input.loaded))?;
+            Some(StockWrite {
+                wad_rel: own.wad_rel.clone(),
+                entry: own.entry,
+                payload: Payload::Bytes(Arc::new(bytes)),
+                slot_path: it.keys[0].1.clone().unwrap_or_else(|| format!("{:016x}", it.path_hash)),
+                kind: WriteKind::InPlace,
+                link: format!("in-place:{}", it.label),
+                label: it.label.clone(),
+                min_level: level,
+            })
+        })
+        .collect()
+}
+
 /// The gate: every stock BIN that loads a relocated file's stock copy is rewritten (one of `bins`, or
 /// replaced by the mod's own version). Returns the relocated files that files keeping the original also
-/// name, with those files (non-BIN files, BINs loaded in other games too).
+/// name, with those files (non-BIN files, BINs loaded in other games too), but not for the files `copied`: there is no
+/// original of them any more.
 fn check_followed(
     items: &[Item],
+    copied: &HashSet<u64>,
     cross: &HashMap<u64, RelocationReferrers>,
     bins: &[BinJob],
 ) -> Result<Vec<(String, Vec<String>)>> {
@@ -481,7 +512,7 @@ fn check_followed(
         if !check.blockers.is_empty() {
             blocked.push(format!("{} ({})", it.label, check.blockers.join("; ")));
         }
-        if !check.kept_original.is_empty() {
+        if !check.kept_original.is_empty() && !copied.contains(&it.path_hash) {
             kept_original.push((it.label.clone(), check.kept_original));
         }
     }
@@ -495,8 +526,9 @@ fn check_followed(
 }
 
 impl SkinItems {
-    /// Fails (`UNHANDLED:`) when a file must move but something that names it cannot follow.
-    pub fn new(input: &PlanInput) -> Result<SkinItems> {
+    /// Fails (`UNHANDLED:`) when a file must move but something that names it cannot follow. `lossless`: no texture
+    /// is written smaller than it is (`PlanEnv::lossless`).
+    pub fn new(input: &PlanInput, lossless: bool) -> Result<SkinItems> {
         let (an, loaded) = (input.an, input.loaded);
         let stock = input.index.readers();
         let facts: Vec<Compared> =
@@ -528,9 +560,18 @@ impl SkinItems {
             }
         }
         check_reachable(an, &items, &facts, &referenced)?;
-        let kept_original = check_followed(&items, &cross, &bins)?;
+        let mut copied = copies_for_fixed(input, &items, &cross);
+        let quality_matters = !copied.is_empty();
+        if lossless {
+            copied.clear();
+        }
+        let copies = copied.len();
+        let copied_hashes: HashSet<u64> = copied.iter().map(|w| w.entry.path_hash).collect();
+        in_place.append(&mut copied);
+        let kept_original = check_followed(&items, &copied_hashes, &cross, &bins)?;
         load_around(input, &mut bins, &targets)?;
         let relocated = items.len();
-        Ok(SkinItems { items: merge_identical(items, loaded), relocated, in_place, unchanged, bins, kept_original })
+        let items = merge_identical(items, loaded);
+        Ok(SkinItems { items, relocated, in_place, unchanged, bins, copies, quality_matters, kept_original })
     }
 }

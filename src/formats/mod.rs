@@ -5,6 +5,7 @@ pub mod gamedata;
 pub mod mod_reader;
 pub mod propbin;
 pub mod rman;
+pub mod rst;
 pub mod textures;
 pub mod wad;
 pub mod wpk;

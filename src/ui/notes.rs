@@ -125,7 +125,12 @@ fn condense_other_warning(s: &str) -> String {
 
 /// Notes with a count, by a part of their text: what the card says instead (`#`: the count, added up over
 /// the parts of the mod), and whether it shows in the game.
-const COUNTED: [(&str, &str, bool); 14] = [
+const COUNTED: [(&str, &str, bool); 15] = [
+    (
+        "were also written to their own stock slot",
+        "# picture(s) are slightly simplified in a few places, such as buff icons, where the game has less room.",
+        false,
+    ),
     (
         "target paths that don't exist in this patch",
         "# unused file(s) from an older patch were skipped (no effect in-game).",

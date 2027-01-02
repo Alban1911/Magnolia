@@ -10,6 +10,7 @@
 //! - [`log`]: a short record of all that, for reports.
 
 pub mod apply;
+pub mod art;
 pub mod catalog;
 mod files;
 pub mod formats;

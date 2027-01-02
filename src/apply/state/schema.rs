@@ -254,6 +254,9 @@ pub(crate) struct ActiveState {
     /// normalized mod path; mods without skipped files have no entry.
     #[serde(default)]
     pub(crate) skipped_files: BTreeMap<String, Vec<String>>,
+    /// The names shown for skins, by key (`state::names`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) names: BTreeMap<String, String>,
 }
 
 impl ActiveState {
@@ -323,6 +326,12 @@ impl ActiveState {
     /// `(normalized WAD, offset)` of every stock slot a mod wrote over.
     pub(super) fn used_slots_lower(&self) -> HashSet<(String, u64)> {
         self.patched_slots.iter().map(|p| (norm_path(&p.target_rel), p.slot_offset)).collect()
+    }
+
+    /// The highest commit number of its records ([`ReplacedWadBackup::seq`]).
+    pub(super) fn last_seq(&self) -> u64 {
+        let wads = self.replaced_wads.iter().map(|r| r.seq);
+        wads.chain(self.patched_slots.iter().map(|p| p.seq)).max().unwrap_or(0)
     }
 
     /// First file-name prefix index (`s<N>_…`) not used by any backup or built container of this

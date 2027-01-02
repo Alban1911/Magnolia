@@ -1,7 +1,7 @@
 //! Building the final container and stock writes of a plan.
 
 use super::banks::with_bank_refs;
-use super::{BinPlacement, OverridePlan, Placement, SlotAssignment};
+use super::{BinPlacement, OverridePlan, Placement, PlannedFile, SlotAssignment};
 use crate::formats::wad::{self, TocEntry};
 use crate::packing::fit::PayloadKind;
 use crate::packing::slotprep::{pad_to_size, prepare_for_slot, prepare_for_slot_at_level, prop_pad_key};
@@ -92,10 +92,11 @@ pub fn finalize_container(
 /// Exact aligned bytes for every stock slot the plan writes: in-place files, in-place BINs and
 /// stubs of hosted BINs.
 pub fn finalize_stock(plan: &OverridePlan, asg: Option<&SlotAssignment>) -> Result<Vec<StockWrite>> {
-    let jobs: Vec<usize> = (0..plan.files.len()).filter(|&i| !plan.files[i].is_relocated()).collect();
+    let in_stock = plan.files.iter().enumerate().filter(|(_, f)| !f.is_relocated());
+    // A copy is never a BIN, the only kind looked up by its index.
+    let jobs: Vec<(usize, &PlannedFile)> = in_stock.chain(plan.copies.iter().map(|f| (usize::MAX, f))).collect();
     jobs.par_iter()
-        .map(|&i| {
-            let f = &plan.files[i];
+        .map(|&(i, f)| {
             let write = |entry: &TocEntry, bytes: Vec<u8>, link: String| StockWrite {
                 wad_rel: f.wad_rel.clone(),
                 entry: *entry,

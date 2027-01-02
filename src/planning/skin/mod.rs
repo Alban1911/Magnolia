@@ -29,7 +29,9 @@ use crate::packing::pack::PackItem;
 use crate::packing::pathsynth::{content_suffix, ref_suffix, RedirectJob, SlotRedirects, MAX_SYNTH_LEN};
 use crate::packing::slotprep::raw_slot_ok;
 use crate::planning::asset::{unhandled_message, BinRefsInfo, SkinAnalysis, SkinFile, StockSlot};
-use crate::planning::overrides::{kept_original_warning, relocation_referrers_many, PlanEnv, RelocationReferrers};
+use crate::planning::overrides::{
+    copies_warning, kept_original_warning, relocation_referrers_many, PlanEnv, RelocationReferrers,
+};
 use crate::planning::own_shader::ShaderHosts;
 use crate::planning::stack_solver::pool::{part_key, PoolItem, SizeRefusal};
 use crate::planning::stack_solver::view::{BinSplit, PoolView};

@@ -19,6 +19,7 @@ use crate::catalog::Catalog;
 use crate::game::livecheck::GameMode;
 use crate::planning::prepare::Repairs;
 use crate::planning::stack_solver::pool::SizeRefusal;
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -111,6 +112,7 @@ fn test_app(name: &str) -> (SharedApp, PathBuf) {
             disabled_modes: Some(vec!["map453".into()]),
             allow_reduced_textures: false,
             stop_on_close: true,
+            champ_select_carousel: false,
             look: Look::default(),
         }),
         job: Mutex::new(JobStatus::default()),
@@ -127,8 +129,17 @@ fn test_app(name: &str) -> (SharedApp, PathBuf) {
         modes: Mutex::new(vec![GameMode::SummonersRift, GameMode::Aram, GameMode::OtherMap(453)]),
         mode_warnings: Mutex::new(BTreeMap::new()),
         mod_notes: Mutex::new(BTreeMap::new()),
+        names: Default::default(),
         update: Mutex::default(),
         setup: Mutex::default(),
+        closing: Mutex::default(),
+        carousel_pick: Mutex::default(),
+        ahead: Default::default(),
+        carousel_index: Mutex::default(),
+        carousel_warming: Mutex::new(false),
+        carousel_pipe: Mutex::default(),
+        carousel_guard: Mutex::default(),
+        carousel_hook_lock: Mutex::default(),
         token: "t".into(),
     };
     (app, dir)
@@ -488,6 +499,7 @@ fn app_with(name: &str, s: &Applied) -> (Arc<SharedApp>, PathBuf) {
         disabled_modes: None,
         allow_reduced_textures: false,
         stop_on_close: true,
+        champ_select_carousel: false,
         look: Look::default(),
     });
     app.patcher_active = Mutex::new(true);
@@ -503,11 +515,16 @@ fn library_mod(id: &str, path: &Path, enabled: bool) -> LibraryMod {
         category: "ui".into(),
         champion: None,
         skin_id: 0,
+        skin_ids: Vec::new(),
+        pack: None,
+        identified: false,
         format: "fantome".into(),
         file_size: 1,
         mod_path: path.to_string_lossy().into_owned(),
         thumb_file: None,
         enabled,
+        always_active: false,
+        offered: false,
         enabled_at: 0,
         added_at: 0,
         missing_files: None,
@@ -799,8 +816,8 @@ fn a_mod_is_not_imported_twice() {
 /// mods says so.
 #[test]
 fn a_folder_is_imported_with_the_mods_in_it() {
-    let s = Applied::new("for_app_folder");
-    let (mut app, dir) = test_app("folder");
+    let s = Applied::new("for_app_import");
+    let (mut app, dir) = test_app("import_folder");
     app.state_dir = dir.join("state");
     let app = Arc::new(app);
     let (mods, none) = (dir.join("My mods"), dir.join("Empty"));
@@ -1187,5 +1204,819 @@ fn a_setup_is_downloaded_and_checked() {
     bytes[last] ^= 1;
     fs::write(&path, &bytes).unwrap();
     assert!(open_signed(path, &publisher).err().unwrap().to_string().contains("missing or not valid"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// In Champ Select carousel mode, only enabled skins participate in Champ Select, only the single
+/// picked enabled skin is applied alongside active non-skin mods, and skins' `enabled` flags are
+/// never clobbered when swapping picks.
+#[test]
+fn carousel_mode_swaps_picked_skin_without_clobbering_saved_flags() {
+    let s = Applied::new("for_carousel_sync");
+    let (app, dir) = app_with("carousel_sync", &s);
+    s.rival("r", true);
+    {
+        let mut lib = app.mods.lock().unwrap();
+        // `a` and `r` are both skins enabled for Champ Select; `b` is an active non-skin (`ui`).
+        lib[0].category = "skin".into();
+        lib[0].enabled = true;
+        let mut r = library_mod("r", &s.mod_path("r"), true);
+        r.category = "skin".into();
+        lib.push(r);
+        lib.push(library_mod("b", &s.mod_path("b"), true));
+    }
+    app.settings.lock().unwrap().champ_select_carousel = true;
+
+    let sync_wait = |pick: Option<&str>| {
+        *app.carousel_pick.lock().unwrap() =
+            pick.map(|id| super::carousel::CarouselPick { mod_id: id.into(), champion_id: 103, game_id: 1 });
+        trigger_reconcile(app.clone());
+        let job = finished(&app);
+        assert!(job.problems.is_empty(), "{job:?}");
+    };
+
+    // No skin picked yet: only the active non-skin mod `b` is in the game.
+    sync_wait(None);
+    assert!(s.shows("b") && !s.shown() && !s.rival_shown());
+
+    // Pick enabled skin `r` in Champ Select: `b` + `r` are in the game.
+    sync_wait(Some("r"));
+    assert!(s.shows("b") && s.rival_shown() && !s.shown());
+
+    // Swap to enabled skin `a` in Champ Select: `b` + `a` are in the game, `r` is removed.
+    sync_wait(Some("a"));
+    assert!(s.shows("b") && s.shown() && !s.rival_shown());
+
+    // Turning `r` off prevents it from being applied even if a stale pick points to it.
+    app.mods.lock().unwrap().iter_mut().find(|m| m.id == "r").unwrap().enabled = false;
+    sync_wait(Some("r"));
+    assert!(s.shows("b") && !s.shown() && !s.rival_shown());
+
+    // Clear pick: only `b` stays in the game.
+    sync_wait(None);
+    assert!(s.shows("b") && !s.shown() && !s.rival_shown());
+
+    // Saved `enabled` flags on skins were never clobbered by swapping picks.
+    let lib = app.mods.lock().unwrap();
+    assert!(lib.iter().find(|m| m.id == "a").unwrap().enabled);
+    assert!(!lib.iter().find(|m| m.id == "r").unwrap().enabled);
+    assert!(lib.iter().find(|m| m.id == "b").unwrap().enabled);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Only skins the user toggled on appear in `champ_select/index.json`.
+#[test]
+fn carousel_index_only_includes_enabled_skins() {
+    let (app, dir) = test_app("carousel_index_enabled");
+    fs::create_dir_all(app.champs_dir()).unwrap();
+    fs::write(app.ddragon_ids_cache_path(), r#"{"ahri":103}"#).unwrap();
+    {
+        let mut on = library_mod("ahri-on", Path::new("C:/fake/on.fantome"), true);
+        on.category = "skin".into();
+        on.champion = Some("ahri".into());
+        let mut off = library_mod("ahri-off", Path::new("C:/fake/off.fantome"), false);
+        off.category = "skin".into();
+        off.champion = Some("ahri".into());
+        *app.mods.lock().unwrap() = vec![on, off];
+    }
+    app.settings.lock().unwrap().champ_select_carousel = true;
+    super::carousel::refresh_index(&app);
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.champ_select_dir().join("index.json")).unwrap()).unwrap();
+    let list = raw["103"].as_array().expect("Ahri entries in index.json");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["modId"], "ahri-on");
+    assert!(list[0]["bgUrl"].is_null());
+    assert!(list[0]["tileUrl"].is_null());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Several threads write what champion select offers at the same time: the last one to change something is not
+/// overtaken by one that read the library before.
+#[test]
+fn the_last_change_is_what_champion_select_offers() {
+    let (app, dir) = test_app("carousel_index_races");
+    fs::create_dir_all(app.champs_dir()).unwrap();
+    fs::write(app.ddragon_ids_cache_path(), r#"{"ahri":103}"#).unwrap();
+    app.settings.lock().unwrap().champ_select_carousel = true;
+    for round in 0..15 {
+        *app.mods.lock().unwrap() = (0..8)
+            .map(|i| {
+                let mut m = library_mod(&format!("skin-{i}"), Path::new("C:/fake/skin.fantome"), false);
+                (m.category, m.champion) = ("skin".into(), Some("ahri".into()));
+                m
+            })
+            .collect();
+        thread::scope(|s| {
+            for i in 0..8 {
+                let app = &app;
+                s.spawn(move || {
+                    app.mods.lock().unwrap()[i].enabled = true;
+                    super::carousel::refresh_index(app);
+                });
+            }
+        });
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(app.champ_select_dir().join("index.json")).unwrap()).unwrap();
+        assert_eq!(raw["103"].as_array().map(Vec::len), Some(8), "round {round}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A skin mod with no background.png, no image.png, and no in-WAD splashart produces no fake PNG
+/// so League's real splash & tile play natively.
+#[test]
+fn skin_without_art_does_not_build_fake_png() {
+    use std::io::Write;
+    let (app, dir) = test_app("carousel_no_art");
+    let mod_file = dir.join("bare.fantome");
+    {
+        let f = fs::File::create(&mod_file).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file("META/info.json", opt).unwrap();
+        z.write_all(br#"{"Name":"Bare Skin"}"#).unwrap();
+        z.finish().unwrap();
+    }
+    let mut m = library_mod("bare-skin", &mod_file, true);
+    m.category = "skin".into();
+    m.champion = Some("talon".into());
+    *app.mods.lock().unwrap() = vec![m];
+
+    assert!(super::carousel::read_effective_art(&app, super::carousel::ArtKind::Background, "bare-skin").is_none());
+    assert!(super::carousel::read_effective_art(&app, super::carousel::ArtKind::Tile, "bare-skin").is_none());
+    let status = super::carousel::art_status(&app, "bare-skin");
+    assert!(!status.has_bg && !status.has_tile);
+    assert!(app.champ_select_art_dir().join("bg").join("bare-skin.none").is_file());
+    assert!(app.champ_select_art_dir().join("tile").join("bare-skin.none").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Ask the pipe of `app` as the DLL does.
+fn ask_pipe(app: &SharedApp, question: serde_json::Value) -> serde_json::Value {
+    use std::io::{Read, Write};
+    let name = super::carousel::pipe_name(&app.state_dir);
+    let mut pipe = (0..200)
+        .find_map(|_| {
+            thread::sleep(std::time::Duration::from_millis(5));
+            fs::OpenOptions::new().read(true).write(true).open(&name).ok()
+        })
+        .expect("the pipe is there");
+    pipe.write_all(question.to_string().as_bytes()).unwrap();
+    let mut answer = [0; 4096];
+    let n = pipe.read(&mut answer).unwrap();
+    serde_json::from_slice(&answer[..n]).unwrap()
+}
+
+/// Two skins for the same files, `a` and `r`, both offered in champion select, and the patcher is on.
+fn app_with_skins(name: &str, s: &Applied) -> (Arc<SharedApp>, PathBuf) {
+    let (app, dir) = app_with(name, s);
+    s.rival("r", true);
+    let mut mods = app.mods.lock().unwrap();
+    mods.push(library_mod("r", &s.mod_path("r"), true));
+    mods.iter_mut().for_each(|m| m.category = "skin".into());
+    drop(mods);
+    app.settings.lock().unwrap().champ_select_carousel = true;
+    (app, dir)
+}
+
+/// What the champion select asks: pick, pick another, none, and what is going on meanwhile.
+#[test]
+fn champion_select_picks_through_the_pipe() {
+    let s = Applied::new("for_carousel_pipe");
+    let (app, dir) = app_with_skins("carousel_pipe", &s);
+    *app.patcher_active.lock().unwrap() = false;
+    super::carousel::listen(&app).unwrap();
+    let ask = |question| ask_pipe(&app, question);
+    let select = |id: &str| ask(json!({ "event": "select", "modId": id, "championId": 91, "gameId": 7 }));
+    let status = || ask(json!({ "event": "status" }));
+
+    assert_eq!(status()["pick"], serde_json::Value::Null);
+    assert_eq!(select("r"), json!({ "ok": true }));
+    assert!(finished(&app).problems.is_empty());
+    assert!(s.rival_shown() && *app.patcher_active.lock().unwrap());
+    let now = status();
+    assert_eq!((&now["busy"], &now["pick"]), (&json!(false), &json!({ "modId": "r", "gameId": 7 })));
+
+    assert_eq!(select("a")["ok"], true);
+    finished(&app);
+    assert!(s.shown() && !s.rival_shown());
+    assert_eq!(ask(json!({ "event": "clear" })), json!({ "ok": true }));
+    finished(&app);
+    assert!(!s.shown() && status()["pick"].is_null());
+    assert_eq!(ask(json!({ "event": "clear" })), json!({ "ok": true }));
+
+    // One of the last session, which ended during the match, and nobody picks it again.
+    assert_eq!(select("a")["ok"], true);
+    finished(&app);
+    *app.carousel_pick.lock().unwrap() = None;
+    assert!(s.shown());
+    assert_eq!(ask(json!({ "event": "clear" })), json!({ "ok": true }));
+    finished(&app);
+    assert!(!s.shown());
+
+    // What can't be: nothing changes, and the player is told.
+    app.mods.lock().unwrap()[1].enabled = false;
+    for refused in [select("r"), select("nobody"), ask(json!({ "event": "nothing" })), ask(json!([]))] {
+        assert!(refused["ok"] == false && refused["error"].as_str().is_some_and(|e| e.ends_with('.')), "{refused}");
+    }
+    *app.closing.lock().unwrap() = true;
+    assert_eq!(select("a")["ok"], false);
+    assert!(app.carousel_pick.lock().unwrap().is_none());
+    super::carousel::deactivate(&app, false).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Every file of the game and what is in it.
+fn game_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        match entry.path() {
+            p if p.is_dir() => out.extend(game_files(&p)),
+            p => drop(out.insert(p.clone(), fs::read(&p).unwrap())),
+        }
+    }
+    out
+}
+
+/// A skin that was made ready goes into the game as it would have without, next to a mod that stays as well, and
+/// again after it was taken out.
+#[test]
+fn a_skin_made_ready_is_the_same_in_the_game() {
+    let s = Applied::new("for_ahead");
+    let (app, dir) = app_with_skins("ahead", &s);
+    let pick = |id: Option<&str>| {
+        *app.carousel_pick.lock().unwrap() =
+            id.map(|id| super::carousel::CarouselPick { mod_id: id.into(), champion_id: 91, game_id: 1 });
+        reconcile_now(app.clone());
+        let problems = finished(&app).problems;
+        assert!(problems.is_empty(), "{problems:?}");
+    };
+    for beside in [false, true] {
+        if beside {
+            app.mods.lock().unwrap().push(library_mod("b", &s.mod_path("b"), true));
+        }
+        pick(None);
+        assert_eq!(s.shows("b"), beside);
+        let mut planned = Vec::new();
+        for id in ["r", "a"] {
+            pick(Some(id));
+            planned.push(game_files(&s.game));
+            pick(None);
+        }
+        for id in ["r", "a"] {
+            let ready = super::sync::rehearse(&app, id, &|| false).unwrap().expect("something to make ready");
+            // Next to mod `b` it goes into the containers of that one.
+            assert!(ready.size > 0 && ready.is_bare() != beside);
+            app.ahead.keep(ready);
+        }
+        // It changed nothing.
+        assert!(!s.shown() && !s.rival_shown() && s.shows("b") == beside);
+        // Without containers built ahead, then with them: writing takes them away.
+        for built in [false, true] {
+            for (id, planned) in ["r", "a"].iter().zip(&planned) {
+                let ready = app.ahead.find(|r| r.id == *id).unwrap();
+                if built {
+                    ready.build(&app).unwrap();
+                    assert!(!ready.is_bare() && (ready.on_disk() > 0) != beside);
+                }
+                pick(Some(id));
+                assert!(ready.is_bare() != beside);
+                assert_eq!(ready.written.load(std::sync::atomic::Ordering::Relaxed), 1 + built as usize);
+                assert!(game_files(&s.game) == *planned, "{id}: not as it would have been (beside: {beside})");
+            }
+            pick(None);
+        }
+        app.ahead.stop();
+    }
+    app.mods.lock().unwrap().retain(|m| m.id != "b");
+    pick(None);
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What was made ready is not used any more once the mod is another one, and is gone with the champion select.
+#[test]
+fn what_was_made_ready_can_be_too_old() {
+    let s = Applied::new("for_ahead_old");
+    let (app, dir) = app_with_skins("ahead_old", &s);
+    fs::create_dir_all(app.champ_select_dir()).unwrap();
+    let index = json!({ "91": [{ "modId": "r" }, { "modId": "a" }] });
+    fs::write(app.champ_select_dir().join("index.json"), index.to_string()).unwrap();
+    super::carousel::listen(&app).unwrap();
+    let champion = |id: i64| ask_pipe(&app, json!({ "event": "champion", "championId": id }));
+    let ahead = app.state_dir.join("ahead");
+    let built = || fs::read_dir(&ahead).map_or(0, |d| d.count());
+
+    assert_eq!(champion(91), json!({ "ok": true }));
+    // Mod `a` is in the game: nothing of it is to be made.
+    let ready = (0..1200).find_map(|_| {
+        thread::sleep(std::time::Duration::from_millis(25));
+        app.ahead.find(|r| r.id == "r" && !r.is_bare())
+    });
+    drop(ready.expect("the skins of the champion are made ready"));
+    assert_eq!(ask_pipe(&app, json!({ "event": "status" }))["ready"], json!(["r"]));
+    assert!(built() > 0 && s.shown() && !s.rival_shown());
+
+    s.rival("r", false);
+    *app.carousel_pick.lock().unwrap() =
+        Some(super::carousel::CarouselPick { mod_id: "r".into(), champion_id: 91, game_id: 1 });
+    reconcile_now(app.clone());
+    assert!(finished(&app).problems.is_empty());
+    assert!(!s.shown() && !s.large_shown(), "the files of the mod as it was");
+
+    champion(0);
+    assert!(app.ahead.find(|_| true).is_none());
+    assert_eq!(built(), 0);
+
+    // Only for champion select: what is ready goes when that is turned off, and nothing is made while it is.
+    *app.carousel_pick.lock().unwrap() = None;
+    champion(91);
+    let is_ready = |_| {
+        thread::sleep(std::time::Duration::from_millis(25));
+        app.ahead.find(|_| true).is_some()
+    };
+    assert!((0..1200).any(is_ready));
+    // Left and taken again at once: made again.
+    champion(0);
+    champion(91);
+    assert!((0..1200).any(is_ready));
+    app.settings.lock().unwrap().champ_select_carousel = false;
+    assert!((0..1200).any(|n| !is_ready(n)));
+    champion(0);
+    champion(91);
+    assert!(!(0..20).any(is_ready));
+    super::carousel::deactivate(&app, false).unwrap();
+    assert_eq!(built(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The names of a champion's base skin, its second one, and what the chat calls it.
+fn names_of(s: &Applied) -> [String; 3] {
+    [s.text("game_character_displayname_Ana"), s.text("game_character_skin_displayname_Ana_2"), s.in_chat().0]
+}
+
+/// An app with the mods of [`Applied::with_champion`] as skins of it, mod "a" in the game.
+fn app_with_champion(name: &str, s: &Applied) -> (Arc<SharedApp>, PathBuf) {
+    let (app, dir) = app_with(name, s);
+    let mut mods = app.mods.lock().unwrap();
+    mods.extend(["b", "m", "r"].map(|m| library_mod(m, &s.mod_path(m), false)));
+    for m in mods.iter_mut() {
+        m.category = "skin".into();
+        m.champion = Some("ana".into());
+        m.pack = Some(false);
+        m.skin_ids = if m.id == "b" { vec![2] } else { vec![0] };
+        m.name = format!("Ana {}", m.id.to_uppercase());
+    }
+    drop(mods);
+    (app, dir)
+}
+
+/// The loading screen shows the name of the skin that is in the game, and the chat that of the champion.
+#[test]
+fn skins_have_their_names_in_the_game() {
+    let s = Applied::with_champion("for_names");
+    let (app, dir) = app_with_champion("names", &s);
+    let stock = ["Ana", "Ana of the Sea", "Ana"].map(String::from);
+    let shown = |base: &str, second: &str| assert_eq!(names_of(&s), [base, second, "Ana"].map(String::from));
+
+    // The table is not made yet: the skin does not wait for it.
+    let (job, on) = flip(&app, &s, &[("a", true)]);
+    assert!(job.problems.is_empty() && on == ["a"]);
+    assert_eq!(names_of(&s), stock);
+    assert!(super::names::make(&app).unwrap());
+    assert!(!super::names::make(&app).unwrap(), "once is enough");
+    flip(&app, &s, &[]);
+    shown("Ana A", "Ana of the Sea");
+
+    flip(&app, &s, &[("b", true)]);
+    shown("Ana A", "Ana B");
+    // Another name: nothing else is written.
+    let before = fs::read(s.game.join("DATA/FINAL/Champions/Ana.wad.client")).unwrap();
+    let name = "Ana <b>of a name that is much too long for the place there is for it on that screen</b>";
+    edit_mod(&app, &json!({ "id": "a", "name": name })).unwrap();
+    flip(&app, &s, &[]);
+    shown("Ana bof a name that is much too long for the place there is…", "Ana B");
+    assert!(before == fs::read(s.game.join("DATA/FINAL/Champions/Ana.wad.client")).unwrap());
+
+    // Of two for the base skin, the last one turned on has its name there; both stay in the game.
+    let (job, on) = flip(&app, &s, &[("m", true)]);
+    assert!(job.problems.is_empty() && job.notices.is_empty() && on == ["a", "b", "m"], "{job:?}");
+    shown("Ana M", "Ana B");
+    flip(&app, &s, &[("m", false), ("b", false)]);
+    flip(&app, &s, &[("a", false), ("r", true)]);
+    shown("Ana R", "Ana of the Sea");
+    assert_eq!(s.in_chat().1, 6, "its own record");
+
+    // The made table is found again at the next start.
+    let (again, dir2) = app_with_champion("names_again", &s);
+    flip(&again, &s, &[("a", false), ("b", true)]);
+    shown("Ana", "Ana B");
+
+    flip(&again, &s, &[("b", false)]);
+    s.assert_stock();
+    for d in [dir, dir2] {
+        let _ = fs::remove_dir_all(&d);
+    }
+}
+
+/// The name of a skin goes with it, also when the one that stays in the game has no place for its own.
+#[test]
+fn a_name_does_not_outlive_its_skin() {
+    let s = Applied::with_champion("for_old_name");
+    let (app, dir) = app_with_champion("old_name", &s);
+    super::names::make(&app).unwrap();
+    flip(&app, &s, &[("b", true)]);
+    assert_eq!(names_of(&s), ["Ana A", "Ana B", "Ana"]);
+    app.mods.lock().unwrap().iter_mut().find(|m| m.id == "m").unwrap().skin_ids = vec![77];
+    let (job, on) = flip(&app, &s, &[("a", false), ("b", false), ("m", true)]);
+    assert!(job.problems.is_empty() && on == ["m"], "{job:?}");
+    assert_eq!(names_of(&s), ["Ana", "Ana of the Sea", "Ana"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A mod for several champions is no skin of one of them: it is known as that, and gives no name.
+#[test]
+fn a_pack_gives_no_name() {
+    let s = Applied::with_champion("for_pack");
+    let (app, dir) = app_with_champion("pack", &s);
+    {
+        let mut mods = app.mods.lock().unwrap();
+        mods.retain(|m| m.id == "a");
+        mods[0].mod_path = s.mod_path("pack").to_string_lossy().into_owned();
+        mods[0].pack = None;
+    }
+    identify_skins(&app);
+    assert_eq!(app.mods.lock().unwrap()[0].pack, Some(true));
+    assert!(!super::names::make(&app).unwrap(), "no table for it");
+    let (job, _) = flip(&app, &s, &[("a", true)]);
+    assert!(job.problems.is_empty(), "{job:?}");
+    assert_eq!(names_of(&s), ["Ana", "Ana of the Sea", "Ana"]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A mod with texts of its own has them, whatever was there; the skins stay without their names.
+#[test]
+fn a_mod_with_its_own_texts_keeps_them() {
+    let s = Applied::with_champion("for_own_texts");
+    let (app, dir) = app_with_champion("own_texts", &s);
+    super::names::make(&app).unwrap();
+    flip(&app, &s, &[("b", true)]);
+    assert_eq!(names_of(&s), ["Ana A", "Ana B", "Ana"]);
+    let (job, on) = flip(&app, &s, &[("t", true)]);
+    assert!(job.problems.is_empty() && on == ["a", "b", "t"], "{job:?}");
+    assert_eq!((s.text("game_character_displayname_Ana"), s.in_chat().0), ("Annie".into(), "Annie".into()));
+    flip(&app, &s, &[("t", false)]);
+    assert_eq!(names_of(&s), ["Ana A", "Ana B", "Ana"]);
+    flip(&app, &s, &[("a", false), ("b", false)]);
+    s.assert_stock();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A skin that was picked before the names were ready is not taken out again for its name: the match may start.
+#[test]
+fn a_picked_skin_stays_in_without_its_name() {
+    let s = Applied::with_champion("for_late_names");
+    let (app, dir) = app_with_champion("late_names", &s);
+    app.settings.lock().unwrap().champ_select_carousel = true;
+    let pick = super::carousel::CarouselPick { mod_id: "a".into(), champion_id: 91, game_id: 1 };
+    *app.carousel_pick.lock().unwrap() = Some(pick);
+    reconcile_now(app.clone());
+    finished(&app);
+    super::names::make(&app).unwrap();
+    reconcile_now(app.clone());
+    assert!(finished(&app).problems.is_empty());
+    assert_eq!(names_of(&s)[0], "Ana");
+    // Picked again, it goes in with it.
+    let clear = app.carousel_pick.lock().unwrap().take();
+    reconcile_now(app.clone());
+    finished(&app);
+    *app.carousel_pick.lock().unwrap() = clear;
+    let ready = super::sync::rehearse(&app, "a", &|| false).unwrap().expect("something to make ready");
+    app.ahead.keep(ready);
+    reconcile_now(app.clone());
+    finished(&app);
+    assert_eq!(names_of(&s), ["Ana A", "Ana of the Sea", "Ana"]);
+    assert!(app.ahead.find(|r| r.written.load(std::sync::atomic::Ordering::Relaxed) == 1).is_some());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Another skin is picked while the first one is being installed.
+#[test]
+fn a_second_pick_is_not_lost_to_the_first() {
+    let s = Applied::new("for_carousel_race");
+    let (app, dir) = app_with_skins("carousel_race", &s);
+    let pick = |id: &str| {
+        *app.carousel_pick.lock().unwrap() =
+            Some(super::carousel::CarouselPick { mod_id: id.into(), champion_id: 91, game_id: 1 });
+        trigger_reconcile(app.clone());
+    };
+    pick("r");
+    // The pass is past its choice of mods, and not over yet.
+    while app.job.lock().unwrap().step.starts_with("Syncing") {
+        std::hint::spin_loop();
+    }
+    pick("a");
+    finished(&app);
+    assert!(s.shown() && !s.rival_shown());
+    assert_eq!(app.carousel_pick.lock().unwrap().as_ref().unwrap().mod_id, "a");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The skins that are only offered do not go into the game when champion select is turned off, and are offered
+/// again when it is turned on.
+#[test]
+fn turning_champion_select_off_installs_nothing() {
+    let s = Applied::new("for_carousel_off");
+    let (app, dir) = app_with_skins("carousel_off", &s);
+    app.mods.lock().unwrap().push(library_mod("b", &s.mod_path("b"), true));
+    let switches =
+        || app.mods.lock().unwrap().iter().map(|m| (m.enabled, m.always_active)).collect::<Vec<(bool, bool)>>();
+    let set = |on: bool| {
+        super::routes::set_champ_select(&app, on).unwrap();
+        trigger_reconcile(app.clone());
+        assert!(finished(&app).problems.is_empty());
+    };
+    set(false);
+    assert!(!s.shown() && !s.rival_shown() && s.shows("b"));
+    assert_eq!(switches(), [(false, false), (false, false), (true, false)]);
+    // One the user turns on or off meanwhile is as they want it.
+    set_mod_mode(&mut app.mods.lock().unwrap(), "r", false, false);
+    set(true);
+    assert!(!s.shown() && !s.rival_shown() && s.shows("b"));
+    assert_eq!(switches(), [(true, false), (false, false), (true, false)]);
+
+    // One that is always on stays so.
+    set_mod_mode(&mut app.mods.lock().unwrap(), "a", true, true);
+    set(false);
+    assert!(s.shown() && s.shows("b"));
+    set(true);
+    assert!(s.shown() && switches()[0] == (true, true));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// With champion select on the patcher starts by itself. What does not wait for a pick goes in: at once when the League
+/// client is open, else once it is, and after a match.
+#[test]
+fn what_is_always_on_does_not_wait_for_a_pick() {
+    use super::repair::start_when_ready;
+    let s = Applied::new("for_carousel_start");
+    let (app, dir) = app_with_skins("carousel_start", &s);
+    spawn_restore_job(app.clone()).unwrap();
+    finished(&app);
+    let stopped = || !*app.patcher_active.lock().unwrap();
+    assert!(stopped());
+
+    // Skins that are only offered wait for their pick.
+    start_when_ready(&app, Some(7), false);
+    assert!(!stopped() && !app.job.lock().unwrap().running && page_state(&app)["patch_notice"].is_null());
+
+    let logs = s.game.parent().unwrap().join("Logs").join("LeagueClient Logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("2026-12-24T06-50-13_7_LeagueClient.log"), "Patcher Install is up to date").unwrap();
+    set_mod_mode(&mut app.mods.lock().unwrap(), "a", true, true);
+    app.mods.lock().unwrap().push(library_mod("b", &s.mod_path("b"), true));
+    for (client, playing) in [(Some(7), false), (None, false), (Some(7), true)] {
+        spawn_restore_job(app.clone()).unwrap();
+        finished(&app);
+        assert!(stopped() && !s.shown() && !s.shows("b"));
+        start_when_ready(&app, client, playing);
+        if client.is_none() || playing {
+            let waits =
+                || !app.job.lock().unwrap().running && !s.shown() && page_state(&app)["patch_notice"].is_string();
+            assert!(waits());
+            // Stopped meanwhile: they stay out, and nothing says otherwise.
+            spawn_restore_job(app.clone()).unwrap();
+            finished(&app);
+            assert!(page_state(&app)["patch_notice"].is_null());
+            start_when_ready(&app, client, playing);
+            let mut watcher = Watcher::default();
+            (0..4).for_each(|_| watcher.look(&app, client, playing));
+            assert!(waits());
+            (0..3).for_each(|_| watcher.look(&app, Some(7), false));
+        }
+        let job = finished(&app);
+        assert!(job.problems.is_empty() && s.shown() && s.shows("b") && !s.rival_shown(), "{job:?}");
+        assert!(page_state(&app)["patch_notice"].is_null());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Magnolia was closed during a match, with the mods staying in the game: at the next start, the skin that was picked
+/// for it goes out again, and what is always on stays.
+#[test]
+fn the_pick_of_the_last_session_goes_out_at_the_start() {
+    use super::repair::start_when_ready;
+    let s = Applied::new("for_carousel_old_pick");
+    let (app, dir) = app_with_skins("carousel_old_pick", &s);
+    app.mods.lock().unwrap().push(library_mod("b", &s.mod_path("b"), true));
+    let pick = super::carousel::CarouselPick { mod_id: "a".into(), champion_id: 91, game_id: 1 };
+    *app.carousel_pick.lock().unwrap() = Some(pick);
+    reconcile_now(app.clone());
+    finished(&app);
+    *app.carousel_pick.lock().unwrap() = None;
+    assert!(s.shown() && s.shows("b"));
+    start_when_ready(&app, None, true);
+    assert!(!app.job.lock().unwrap().running && s.shown());
+    start_when_ready(&app, None, false);
+    assert!(finished(&app).problems.is_empty());
+    assert!(!s.shown() && s.shows("b"));
+    // Nothing is left to do.
+    start_when_ready(&app, None, false);
+    assert!(!app.job.lock().unwrap().running && !*app.sync_pending.lock().unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The number of a skin stays the same when others are turned on or off, or added.
+#[test]
+fn the_numbers_of_the_skins_do_not_move() {
+    let (app, dir) = test_app("carousel_numbers");
+    fs::create_dir_all(app.champs_dir()).unwrap();
+    fs::write(app.ddragon_ids_cache_path(), r#"{"ahri":103}"#).unwrap();
+    app.settings.lock().unwrap().champ_select_carousel = true;
+    let skin = |id: &str, added_at: u64| {
+        let mut m = library_mod(id, Path::new("C:/fake.fantome"), true);
+        (m.category, m.champion, m.added_at) = ("skin".into(), Some("Ahri".into()), added_at);
+        m
+    };
+    let numbers = || {
+        super::carousel::refresh_index(&app);
+        let index: serde_json::Value =
+            serde_json::from_slice(&fs::read(app.champ_select_dir().join("index.json")).unwrap()).unwrap();
+        let skins = index["103"].as_array().cloned().unwrap_or_default();
+        skins.iter().map(|s| format!("{} {}", s["modId"].as_str().unwrap(), s["id"])).collect::<Vec<_>>()
+    };
+    *app.mods.lock().unwrap() = vec![skin("c", 3), skin("b", 2)];
+    assert_eq!(numbers(), ["b 103900", "c 103901"]);
+    app.mods.lock().unwrap().push(skin("d", 4));
+    app.mods.lock().unwrap()[1].enabled = false;
+    assert_eq!(numbers(), ["c 103901", "d 103902"]);
+    // Not more than have a number.
+    *app.mods.lock().unwrap() = (0..102).map(|n| skin(&format!("s{n:03}"), n)).collect();
+    let all = numbers();
+    assert_eq!((all.len(), all[99].as_str()), (100, "s099 103999"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Closing/deactivating the Champ Select hook clears `carousel_pick`, shuts down the Named Pipe,
+/// blanks `champ_select/index.json`, and keeps the saved setting ready in Standby for next launch.
+#[test]
+fn carousel_deactivate_clears_pipe_pick_and_index() {
+    let (app, dir) = test_app("carousel_deactivate");
+    let app = Arc::new(app);
+    fs::create_dir_all(app.champs_dir()).unwrap();
+    fs::write(app.ddragon_ids_cache_path(), r#"{"jhin":202}"#).unwrap();
+    let mut m = library_mod("jhin-skin", Path::new("C:/fake/jhin.fantome"), true);
+    m.category = "skin".into();
+    m.champion = Some("jhin".into());
+    *app.mods.lock().unwrap() = vec![m];
+    app.settings.lock().unwrap().champ_select_carousel = true;
+    *app.carousel_pick.lock().unwrap() =
+        Some(super::carousel::CarouselPick { mod_id: "jhin-skin".into(), champion_id: 202, game_id: 1 });
+    super::carousel::listen(&app).unwrap();
+    super::carousel::refresh_index(&app);
+    let idx_path = app.champ_select_dir().join("index.json");
+    assert!(fs::read_to_string(&idx_path).unwrap().contains("jhin-skin"));
+
+    super::carousel::deactivate(&app, false).unwrap();
+    assert!(app.carousel_pick.lock().unwrap().is_none());
+    assert_eq!(fs::read_to_string(&idx_path).unwrap(), "{}");
+    let pipe = super::carousel::pipe_name(&app.state_dir);
+    assert!(fs::OpenOptions::new().read(true).write(true).open(&pipe).is_err());
+    assert!(app.settings.lock().unwrap().champ_select_carousel);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A skin of Jhin for the slots 0 and 4 without a `skinN.bin`: the WAD of the champion comes after others.
+fn loose_jhin(dir: &Path) -> PathBuf {
+    use std::io::Write;
+    let mod_file = dir.join("separatist_jhin.fantome");
+    {
+        let f = fs::File::create(&mod_file).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file("META/info.json", opt).unwrap();
+        z.write_all(br#"{"Name":"Separatist Jhin"}"#).unwrap();
+        z.start_file("WAD/Global.wad.client/data/misc/dummy.bin", opt).unwrap();
+        z.write_all(b"dummy").unwrap();
+        z.start_file("WAD/UI.wad.client/assets/ux/hud/icon.tex", opt).unwrap();
+        z.write_all(b"TEX\0").unwrap();
+        z.start_file("WAD/Jhin.wad.client/assets/characters/jhin/skins/base/jhin.skn", opt).unwrap();
+        z.write_all(b"3\"\x11\x00").unwrap();
+        z.start_file("WAD/Jhin.wad.client/assets/characters/jhin/skins/skin04/jhin_skin04.skn", opt).unwrap();
+        z.write_all(b"3\"\x11\x00").unwrap();
+        z.finish().unwrap();
+    }
+    mod_file
+}
+
+/// Direct-override and multi-WAD skin mods without a `skinN.bin` still resolve their champion
+/// across all WADs (never stopping at the first WAD) and infer target `skin_ids` from assets.
+#[test]
+fn direct_override_and_multi_wad_skins_detect_champion() {
+    let (app, dir) = test_app("direct_override_jhin");
+    fs::create_dir_all(app.champs_dir()).unwrap();
+    fs::write(app.ddragon_ids_cache_path(), r#"{"jhin":202}"#).unwrap();
+
+    let mod_file = loose_jhin(&dir);
+
+    // 1. Direct identity detection scans past Global/UI and finds Jhin + slots [0, 4].
+    let (champ, ids, _) = detect_mod_identity(&mod_file, None, None);
+    assert_eq!(champ.as_deref(), Some("jhin"));
+    assert_eq!(ids, vec![0, 4]);
+
+    *app.mods.lock().unwrap() = vec![library_mod("sep-jhin", &mod_file, true)];
+
+    // 2. Re-categorizing an initially "ui" multi-WAD mod to "skin" via `edit_mod` populates champion.
+    edit_mod(&app, &serde_json::json!({ "id": "sep-jhin", "category": "skin" })).unwrap();
+    {
+        let lib = app.mods.lock().unwrap();
+        assert_eq!(lib[0].champion.as_deref(), Some("jhin"));
+        assert_eq!(lib[0].skin_ids, vec![0, 4]);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// In Champ Select mode, an `always_active` skin stays applied even when playing another champion
+/// (e.g. for enemy/teammate champions), stacks alongside a different champion's Champ Select pick,
+/// and yields cleanly when a different custom skin for the same champion is picked.
+#[test]
+fn carousel_always_active_skin_applies_and_yields_to_same_champ_pick() {
+    let s = Applied::new("for_carousel_always");
+    let (app, dir) = app_with("carousel_always", &s);
+    s.rival("r", true);
+    {
+        let mut lib = app.mods.lock().unwrap();
+        // `a` (Talon, always) and `r` (Talon, carousel) share the same champion & slot;
+        // `b` (Jhin, carousel) is a different champion's skin.
+        lib[0].category = "skin".into();
+        lib[0].champion = Some("talon".into());
+        lib[0].enabled = true;
+        lib[0].always_active = true;
+
+        let mut r = library_mod("r", &s.mod_path("r"), true);
+        r.category = "skin".into();
+        r.champion = Some("talon".into());
+        lib.push(r);
+
+        let mut b = library_mod("b", &s.mod_path("b"), true);
+        b.category = "skin".into();
+        b.champion = Some("jhin".into());
+        lib.push(b);
+    }
+    app.settings.lock().unwrap().champ_select_carousel = true;
+
+    let sync_wait = |pick: Option<(&str, i64)>| {
+        *app.carousel_pick.lock().unwrap() =
+            pick.map(|(id, cid)| super::carousel::CarouselPick { mod_id: id.into(), champion_id: cid, game_id: 1 });
+        trigger_reconcile(app.clone());
+        let job = finished(&app);
+        assert!(job.problems.is_empty(), "{job:?}");
+    };
+
+    // 1. No Champ Select pick yet: `always` Talon skin `a` is applied; carousel-only `r` & `b` are not.
+    sync_wait(None);
+    assert!(s.shown() && !s.rival_shown() && !s.shows("b"));
+
+    // 2. Pick Jhin (`b`) in Champ Select: BOTH Jhin pick `b` AND `always` Talon skin `a` are in the game!
+    sync_wait(Some(("b", 202)));
+    assert!(s.shown() && s.shows("b") && !s.rival_shown());
+
+    // 3. Pick a DIFFERENT Talon skin (`r`) in Champ Select: `always` Talon `a` yields so `r` installs without clashing!
+    sync_wait(Some(("r", 91)));
+    assert!(s.rival_shown() && !s.shown() && !s.shows("b"));
+    assert!(app.mods.lock().unwrap()[0].always_active, "always_active flag stays preserved while yielded");
+
+    // 4. Clear pick: `always` Talon `a` comes right back automatically.
+    sync_wait(None);
+    assert!(s.shown() && !s.rival_shown() && !s.shows("b"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The skins an older Magnolia added get what it did not know at the start, once, and only when the game is there to tell.
+#[test]
+fn older_skins_are_identified_once() {
+    let s = Applied::new("for_identify");
+    let (app, dir) = app_with("identify", &s);
+    {
+        let mut m = library_mod("jhin", &loose_jhin(&dir), true);
+        (m.category, m.champion) = ("skin".into(), Some("jhin".into()));
+        *app.mods.lock().unwrap() = vec![m];
+    }
+    let found = || {
+        identify_skins(&app);
+        let mut mods = app.mods.lock().unwrap();
+        (mods[0].identified, std::mem::take(&mut mods[0].skin_ids))
+    };
+    let game = std::mem::replace(&mut app.settings.lock().unwrap().game_dir, "C:/nowhere".into());
+    assert_eq!(found(), (false, vec![]));
+    app.settings.lock().unwrap().game_dir = game;
+    assert_eq!(found(), (true, vec![0, 4]));
+    assert_eq!(app.mods.lock().unwrap()[0].pack, Some(false));
+    // Not looked at again.
+    assert_eq!(found(), (true, vec![]));
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1,5 +1,6 @@
 //! The state of the app as the page gets it.
 
+use super::carousel::{self, hook, hook::Registered};
 use super::library::LibraryMod;
 use super::repair::Missing;
 use super::state::SharedApp;
@@ -41,11 +42,13 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
     let mod_notes = app.mod_notes.lock().unwrap().clone();
     let refused = app.refused.lock().unwrap().clone();
     let outdated = app.outdated.lock().unwrap().clone();
+    let picked_mod_id = app.carousel_pick.lock().unwrap().as_ref().map(|p| p.mod_id.clone());
 
     let mods_json: Vec<Value> = mods
         .iter()
         .map(|m| {
             let notes = mod_notes.get(&norm_path(&m.mod_path)).filter(|_| is_applied(m)).cloned().unwrap_or_default();
+            let art = (m.category == "skin").then(|| carousel::art_status(app, &m.id));
             json!({
                 "id": m.id,
                 "name": m.name,
@@ -56,7 +59,10 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
                 "file_size": m.file_size,
                 "has_thumb": m.thumb_file.is_some() || m.champion.is_some(),
                 "enabled": m.enabled,
+                "always_active": m.always_active,
                 "applied": is_applied(m),
+                "picked": picked_mod_id.as_deref() == Some(m.id.as_str()),
+                "art": art,
                 "skipped": if is_applied(m) {
                     skipped.get(&norm_path(&m.mod_path)).cloned().unwrap_or_default()
                 } else {
@@ -107,6 +113,14 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
         .collect();
 
     let note = app.catalog_note.lock().unwrap().clone();
+    let guard_alive = carousel::is_registered(app);
+    let (hook_status, foreign_debugger) = match hook::registered() {
+        Registered::Ours if guard_alive => ("active", None),
+        Registered::Ours => ("leftover", None),
+        Registered::Stale => ("stale", None),
+        Registered::Nothing => ("off", None),
+        Registered::Foreign(other) => ("foreign", Some(other)),
+    };
     json!({
         "mods": mods_json,
         "categories": CATEGORIES.map(|(key, label)| json!({ "key": key, "label": label })),
@@ -115,8 +129,14 @@ pub(super) fn page_state(app: &SharedApp) -> Value {
             "locale": settings.locale,
             "allow_reduced_textures": settings.allow_reduced_textures,
             "stop_on_close": settings.stop_on_close,
+            "champ_select_carousel": settings.champ_select_carousel,
             "look": settings.look,
             "modes": modes_json,
+        },
+        "carousel": {
+            "hook_status": hook_status,
+            "foreign_debugger": foreign_debugger,
+            "dll_present": hook::dll().is_some(),
         },
         "mode_warnings": mode_warnings,
         "unsafe_modes": unsafe_modes,

@@ -1,19 +1,26 @@
 //! What each request of the page does.
 
+use super::carousel::{self, ArtKind};
 use super::checks::check_library;
 use super::containers::{check_catalog, spawn_catalog_refresh};
-use super::dialogs::{pick_game_folder, pick_mod_files};
+use super::dialogs::{pick_game_folder, pick_image_file, pick_mod_files};
 use super::http::{Request, Response};
 use super::jobs::{spawn_apply_job, spawn_restore_job, trigger_reconcile};
 use super::last_match::note_last_match;
-use super::library::{delete_mod, earlier_version, edit_mod, import_mod, mod_files, replace_mod, turn_on, Imported};
+use super::library::{
+    delete_mod, earlier_version, edit_mod, enter_champ_select, import_mod, leave_champ_select, mod_files, replace_mod,
+    set_mod_mode, Imported,
+};
 use super::messages::{Problem, LEAGUE_RUNS};
+use super::names;
 use super::preview::{portrait, thumbnail};
+use super::repair::start_when_ready;
 use super::settings::{change_look, change_settings};
 use super::state::SharedApp;
 use super::update::prepare;
 use super::view::page_state;
-use crate::apply::state::is_league_running;
+use crate::apply::state::{is_league_running, league_client, read_mods_in_game};
+use crate::files::norm_path;
 use crate::log;
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
@@ -58,9 +65,16 @@ pub(super) fn answer(app: &Arc<SharedApp>, request: &Request) -> Response {
         ("GET", "/logo.png") => Response::ok("image/png", LOGO_PNG),
         ("GET", "/api/state") => Response::json(&page_state(app)),
         ("GET", path) => {
-            let picture = match path.strip_prefix("/champion/") {
-                Some(champion) => portrait(app, champion).map(|bytes| ("image/jpeg", bytes)),
-                None => path.strip_prefix("/api/thumb/").and_then(|id| thumbnail(app, id)),
+            let picture = if let Some(champion) = path.strip_prefix("/champion/") {
+                portrait(app, champion).map(|bytes| ("image/jpeg", bytes))
+            } else if let Some(id) = path.strip_prefix("/api/thumb/") {
+                thumbnail(app, id)
+            } else if let Some(id) = path.strip_prefix("/api/carousel/bg/") {
+                carousel::read_effective_art(app, ArtKind::Background, id).map(|b| ("image/png", b))
+            } else if let Some(id) = path.strip_prefix("/api/carousel/tile/") {
+                carousel::read_effective_art(app, ArtKind::Tile, id).map(|b| ("image/png", b))
+            } else {
+                None
             };
             picture.map_or_else(Response::not_found, |(content_type, bytes)| Response::ok(content_type, bytes))
         }
@@ -92,9 +106,15 @@ fn post(app: &Arc<SharedApp>, path: &str, body: &[u8]) -> Option<Result<Value, R
             Ok(json!({ "paths": paths }))
         }
         "/api/import-paths" => with_body(import),
-        "/api/patcher/start" => spawn_apply_job(app.clone()).map(|()| page_state(app)).map_err(not_now),
+        "/api/patcher/start" => start_patcher(app),
         "/api/patcher/stop" => spawn_restore_job(app.clone()).map(|()| page_state(app)).map_err(not_now),
         "/api/catalog/refresh" => with_body(refresh_catalog),
+        "/api/carousel/toggle" => with_body(toggle_carousel),
+        "/api/carousel/pick-art" => {
+            let path = pick_image_file().map(|p| p.to_string_lossy().into_owned());
+            Ok(json!({ "path": path }))
+        }
+        "/api/carousel/art" => with_body(update_carousel_art),
         "/api/settings" => with_body(settings),
         "/api/look" => with_body(|app, body| {
             change_look(app, body);
@@ -158,17 +178,28 @@ fn unless_league_runs(app: &SharedApp) -> Result<(), Refused> {
 
 fn disable_all(app: &Arc<SharedApp>) -> Result<Value, Refused> {
     let active = *app.patcher_active.lock().unwrap();
-    if active {
+    let carousel_mode = app.settings.lock().unwrap().champ_select_carousel;
+    let has_applied_or_non_skin = {
+        let pick = app.carousel_pick.lock().unwrap().is_some();
+        let mods = app.mods.lock().unwrap();
+        pick || mods.iter().any(|m| m.enabled && (!carousel_mode || m.category != "skin" || m.always_active))
+    };
+    if active && has_applied_or_non_skin {
         unless_league_runs(app)?;
     }
+    *app.carousel_pick.lock().unwrap() = None;
     {
         let mut mods = app.mods.lock().unwrap();
         for m in mods.iter_mut() {
             m.enabled = false;
+            m.always_active = false;
         }
         let _ = app.save_library(&mods);
     }
-    if active {
+    if carousel_mode {
+        carousel::refresh_index(app);
+    }
+    if active && has_applied_or_non_skin {
         trigger_reconcile(app.clone());
     }
     Ok(page_state(app))
@@ -176,14 +207,39 @@ fn disable_all(app: &Arc<SharedApp>) -> Result<Value, Refused> {
 
 fn toggle(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     let id = text(body, "id");
-    let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(false);
     let active = *app.patcher_active.lock().unwrap();
-    if active {
+    let carousel_mode = app.settings.lock().unwrap().champ_select_carousel;
+    let (is_skin, was_always) = app
+        .mods
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.id == id)
+        .map(|m| (m.category == "skin", m.enabled && m.always_active))
+        .unwrap_or((false, false));
+
+    let (enabled, always_active) = match body.get("mode").and_then(Value::as_str) {
+        Some("off") => (false, false),
+        Some("carousel") => (true, false),
+        Some("always") => (true, is_skin),
+        _ => (body.get("enabled").and_then(Value::as_bool).unwrap_or(false), false),
+    };
+    let was_picked = app.carousel_pick.lock().unwrap().as_ref().is_some_and(|p| p.mod_id == id);
+
+    // In Champ Select mode, switching a skin between `off` and `carousel` only updates the
+    // in-client carousel (no WAD write). Promoting/demoting `always` or turning off the currently
+    // picked skin DOES change what's in the game, so it reconciles normally.
+    let needs_reconcile =
+        if carousel_mode && is_skin { was_always != always_active || (!enabled && was_picked) } else { true };
+    if active && needs_reconcile {
         unless_league_runs(app)?;
+    }
+    if carousel_mode && is_skin && !enabled && was_picked {
+        *app.carousel_pick.lock().unwrap() = None;
     }
     let turned_on = {
         let mut mods = app.mods.lock().unwrap();
-        turn_on(&mut mods, id, enabled);
+        set_mod_mode(&mut mods, id, enabled, always_active);
         let _ = app.save_library(&mods);
         mods.iter().find(|m| m.id == id && enabled).cloned()
     };
@@ -191,7 +247,13 @@ fn toggle(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     if let Some(m) = turned_on {
         app.forget_refusal(&m);
     }
-    if active {
+    if carousel_mode && is_skin {
+        carousel::refresh_index(app);
+        if enabled {
+            carousel::warm_async(app.clone());
+        }
+    }
+    if active && needs_reconcile {
         trigger_reconcile(app.clone());
     }
     Ok(page_state(app))
@@ -199,28 +261,62 @@ fn toggle(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
 
 fn edit(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     edit_mod(app, body).map_err(invalid)?;
+    names::warm(app);
+    // The game shows the name of a skin that is in it.
+    let path = app.mods.lock().unwrap().iter().find(|m| m.id == text(body, "id")).map(|m| norm_path(&m.mod_path));
+    let in_game = || read_mods_in_game(&app.state_dir).iter().any(|m| Some(norm_path(&m.mod_path)) == path);
+    if *app.patcher_active.lock().unwrap() && in_game() && !is_league_running() {
+        trigger_reconcile(app.clone());
+    }
+    if app.settings.lock().unwrap().champ_select_carousel {
+        carousel::refresh_index(app);
+        carousel::warm_async(app.clone());
+    }
     Ok(page_state(app))
 }
 
 fn replace(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
-    if replace_mod(app, text(body, "old"), text(body, "new")).map_err(invalid)? {
+    let old_id = text(body, "old");
+    let new_id = text(body, "new");
+    let mut picked_replaced = false;
+    {
+        let mut pick = app.carousel_pick.lock().unwrap();
+        if let Some(p) = pick.as_mut() {
+            if p.mod_id == old_id {
+                p.mod_id = new_id.to_string();
+                picked_replaced = true;
+            }
+        }
+    }
+    if replace_mod(app, old_id, new_id).map_err(invalid)? || (picked_replaced && *app.patcher_active.lock().unwrap()) {
         trigger_reconcile(app.clone());
+    }
+    if app.settings.lock().unwrap().champ_select_carousel {
+        carousel::refresh_index(app);
+        carousel::warm_async(app.clone());
     }
     Ok(page_state(app))
 }
 
 fn delete(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     let id = text(body, "id");
-    let resync =
-        *app.patcher_active.lock().unwrap() && app.mods.lock().unwrap().iter().any(|m| m.id == id && m.enabled);
+    let was_picked = app.carousel_pick.lock().unwrap().as_ref().is_some_and(|p| p.mod_id == id);
+    let resync = *app.patcher_active.lock().unwrap()
+        && (was_picked || app.mods.lock().unwrap().iter().any(|m| m.id == id && m.enabled));
     if resync {
         unless_league_runs(app)?;
+    }
+    if was_picked {
+        *app.carousel_pick.lock().unwrap() = None;
     }
     {
         let mut mods = app.mods.lock().unwrap();
         if delete_mod(app, &mut mods, id) {
             let _ = app.save_library(&mods);
         }
+    }
+    if app.settings.lock().unwrap().champ_select_carousel {
+        carousel::refresh_index(app);
     }
     if resync {
         trigger_reconcile(app.clone());
@@ -282,6 +378,10 @@ pub(super) fn import(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refuse
     }
     if !new.is_empty() {
         check_library(app);
+        if app.settings.lock().unwrap().champ_select_carousel {
+            carousel::refresh_index(app);
+            carousel::warm_async(app.clone());
+        }
     }
     let mut state = page_state(app);
     state["imported"] = json!({ "new": new, "already": already, "problems": problems });
@@ -306,5 +406,83 @@ fn settings(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
     // Another install or locale may need another container check.
     let checked = app.clone();
     thread::spawn(move || check_catalog(checked));
+    Ok(page_state(app))
+}
+
+fn start_patcher(app: &Arc<SharedApp>) -> Result<Value, Refused> {
+    if app.settings.lock().unwrap().champ_select_carousel && !carousel::is_registered(app) {
+        // The other mods do not need it, and the button for it says that it is not on.
+        if let Err(e) = carousel::activate(app) {
+            log::warn(format!("no custom skins in champion select: {e:#}"));
+        }
+    }
+    spawn_apply_job(app.clone()).map(|()| page_state(app)).map_err(not_now)
+}
+
+/// Offer the skins in champion select, or no longer.
+fn toggle_carousel(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
+    let on = body.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    // What is in the game changes with it.
+    if *app.patcher_active.lock().unwrap() {
+        unless_league_runs(app)?;
+    }
+    if on {
+        carousel::activate(app).map_err(not_now)?;
+    } else {
+        carousel::deactivate(app, true).map_err(not_now)?;
+        carousel::hook::take_out(app.clone());
+    }
+    set_champ_select(app, on).map_err(invalid)?;
+    carousel::refresh_index(app);
+    let patcher_on = *app.patcher_active.lock().unwrap();
+    if patcher_on {
+        trigger_reconcile(app.clone());
+    } else if on {
+        // What is always on does not wait for a pick.
+        start_when_ready(app, league_client(), is_league_running());
+    }
+    Ok(page_state(app))
+}
+
+/// Note that champion select offers the skins, or no longer, with what that means for their switches.
+pub(super) fn set_champ_select(app: &SharedApp, on: bool) -> anyhow::Result<()> {
+    {
+        let mut settings = app.settings.lock().unwrap();
+        if settings.champ_select_carousel == on {
+            return Ok(());
+        }
+        settings.champ_select_carousel = on;
+        app.save_settings(&settings)?;
+    }
+    let mut mods = app.mods.lock().unwrap();
+    if on {
+        enter_champ_select(&mut mods);
+    } else {
+        leave_champ_select(&mut mods);
+    }
+    app.save_library(&mods)
+}
+
+fn update_carousel_art(app: &Arc<SharedApp>, body: &Value) -> Result<Value, Refused> {
+    let id = text(body, "id");
+    let kind = match text(body, "kind") {
+        "bg" => ArtKind::Background,
+        "tile" => ArtKind::Tile,
+        _ => return Err(invalid("art kind must be 'bg' or 'tile'")),
+    };
+    if !app.mods.lock().unwrap().iter().any(|m| m.id == id) {
+        return Err(invalid("unknown mod id"));
+    }
+    if body.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+        carousel::reset_custom_art(app, id, kind);
+        carousel::warm_async(app.clone());
+    } else {
+        let path = text(body, "path");
+        if path.is_empty() {
+            return Err(invalid("no image path provided"));
+        }
+        let bytes = std::fs::read(path).map_err(|e| invalid(format!("could not read image: {e}")))?;
+        carousel::save_custom_art(app, id, kind, &bytes).map_err(invalid)?;
+    }
     Ok(page_state(app))
 }

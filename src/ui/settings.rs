@@ -23,6 +23,9 @@ pub(super) struct UiSettings {
     /// Stop the patcher when the app closes ([`super::close`]). Off, the mods stay in the game.
     #[serde(default = "on")]
     pub(super) stop_on_close: bool,
+    /// Show custom skins inside League's Champ Select carousel and apply whichever one is picked.
+    #[serde(default)]
+    pub(super) champ_select_carousel: bool,
     #[serde(default)]
     pub(super) look: Look,
 }
@@ -52,6 +55,7 @@ impl Default for UiSettings {
             disabled_modes: None,
             allow_reduced_textures: on(),
             stop_on_close: on(),
+            champ_select_carousel: false,
             look: Look::default(),
         }
     }

@@ -10,6 +10,7 @@ use anyhow::{bail, Result};
 use serde::Serialize;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(super) struct JobStatus {
@@ -70,6 +71,16 @@ pub(super) fn run_job(app: Arc<SharedApp>, work: impl FnOnce(&Arc<SharedApp>) + 
 /// If a reconciliation is already running, marks `sync_pending = true` so rapid toggles
 /// are coalesced and never dropped or raced!
 pub(super) fn trigger_reconcile(app: Arc<SharedApp>) {
+    // Mods turned on one after the other go in together.
+    reconcile_after(app, Duration::from_millis(90));
+}
+
+/// [`trigger_reconcile`] for a single choice: at once.
+pub(super) fn reconcile_now(app: Arc<SharedApp>) {
+    reconcile_after(app, Duration::ZERO);
+}
+
+fn reconcile_after(app: Arc<SharedApp>, wait: Duration) {
     *app.sync_pending.lock().unwrap() = true;
     {
         let mut job = app.job.lock().unwrap();
@@ -79,7 +90,7 @@ pub(super) fn trigger_reconcile(app: Arc<SharedApp>) {
         job.begin("Syncing…");
     }
 
-    run_job(app, |app| {
+    run_job(app, move |app| {
         note_last_match(app);
         // What earlier passes of this job had to say: still to be shown when a later one succeeds.
         let mut said = Report::default();
@@ -94,8 +105,7 @@ pub(super) fn trigger_reconcile(app: Arc<SharedApp>) {
                 }
             }
 
-            // Short debounce so rapid multi-toggles coalesce into a single instant pass!
-            thread::sleep(std::time::Duration::from_millis(90));
+            thread::sleep(wait);
             *app.sync_pending.lock().unwrap() = false;
 
             said.warnings.clear();
@@ -158,6 +168,7 @@ pub(super) fn spawn_restore_job_saying(app: Arc<SharedApp>, notices: Vec<String>
         }
         *app.patcher_active.lock().unwrap() = false;
         *app.sync_pending.lock().unwrap() = false;
+        *app.missing.lock().unwrap() = None;
         job.begin("Restoring stock files…");
     }
 

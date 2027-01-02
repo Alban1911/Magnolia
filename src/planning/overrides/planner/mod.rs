@@ -8,9 +8,9 @@
 
 use super::banks::{bank_id, referencing_banks};
 use super::boot::place_boot_files;
-use super::fits::{in_place_fit, in_place_fit_grown};
+use super::fits::{copy_in_place, in_place_fit, in_place_fit_grown};
 use super::referrers::referenced_string;
-use super::warnings::{kept_original_warning, shared_data_warning};
+use super::warnings::{copies_warning, kept_original_warning, shared_data_warning};
 use super::{shown, unique, FileKey, OverrideInput, OverridePlan, Placement, PlanEnv, PlannedFile};
 use crate::files::norm_path;
 use crate::formats::propbin::is_prop_like;
@@ -21,6 +21,7 @@ use crate::packing::slotprep::raw_slot_ok;
 use crate::planning::own_shader::bin_defines_any_shader;
 use anyhow::Result;
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -76,9 +77,10 @@ pub fn plan<'a>(inputs: &[OverrideInput<'a>], env: &PlanEnv) -> Result<OverrideP
     let one_chunk = p.settle_shared_chunks();
     place_boot_files(&mut p.plan, env, inputs, &p.content)?;
     let named = p.find_referrers()?;
-    let mut kept_original = p.leave_out_unreachable(named, &one_chunk);
+    let (mut kept_original, by_fixed) = p.leave_out_unreachable(named, &one_chunk);
     p.resolve_banks(&mut kept_original)?;
     p.describe_relocated();
+    p.copy_for_fixed(by_fixed, &mut kept_original);
     p.warn_side_effects(&changed, &kept_original);
     p.fit_unchanged_bins();
     Ok(p.plan)
@@ -341,6 +343,37 @@ impl Planner<'_, '_> {
             self.plan.files.iter().enumerate().filter(|(_, f)| to_remove.contains(&f.key())).map(|(i, _)| i).collect();
         self.plan.remove(&drop_idx);
         self.drop_useless_stock_banks_and_bins();
+    }
+
+    /// Textures that move although files that are no BINs name them (`by_fixed`) go to their own stock slot as well,
+    /// where those look: nothing keeps the stock copy of them then. Not when the user wants textures as they are.
+    fn copy_for_fixed(&mut self, by_fixed: HashSet<FileKey>, kept_original: &mut HashMap<FileKey, Vec<String>>) {
+        let index = self.env.index;
+        let copies: Vec<PlannedFile> = self
+            .plan
+            .files
+            .par_iter()
+            .filter(|f| f.is_relocated() && by_fixed.contains(&f.key()) && kept_original.contains_key(&f.key()))
+            .filter_map(|f| {
+                let entry = f.stock_entry?;
+                let (bytes, level) = copy_in_place(index, &f.wad_rel, &entry, &f.data)?;
+                Some(PlannedFile {
+                    kind: PayloadKind::detect(&bytes),
+                    content: xxh3_64(&bytes),
+                    data: Cow::Owned(bytes),
+                    placement: Placement::InPlace { entry, level },
+                    referrers: Vec::new(),
+                    ..f.clone()
+                })
+            })
+            .collect();
+        self.plan.quality_matters |= !copies.is_empty();
+        if self.env.lossless {
+            return;
+        }
+        copies.iter().for_each(|f| drop(kept_original.remove(&f.key())));
+        self.plan.warnings.extend(copies_warning(copies.len()));
+        self.plan.copies = copies;
     }
 
     /// What the plan changes, or leaves as it is, beyond the mod's files: `changed` are the stock

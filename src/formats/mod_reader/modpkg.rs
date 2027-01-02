@@ -200,7 +200,7 @@ pub(super) fn load_modpkg(path: &Path, archive_size: u64) -> Result<LoadedMod> {
     // A missing name or picture is not worth refusing a mod for. Metadata that cannot be read is: it may hold
     // the mod's `game_data`, which would be missing without a word.
     let mut meta = ModMetadata::unnamed("modpkg", path);
-    let mut thumbnail: Option<(String, Vec<u8>)> = None;
+    let mut images = MetaImages::default();
     let mut game_data_yaml: Option<String> = None;
     for chunk in package.chunks.iter().filter(|c| c.layer_index == NONE && c.wad_index == NONE) {
         let p = lower_path(package.path(chunk));
@@ -209,12 +209,13 @@ pub(super) fn load_modpkg(path: &Path, archive_size: u64) -> Result<LoadedMod> {
             if let Some(gd) = read_info(&raw, &mut meta).with_context(|| package.what(chunk))? {
                 game_data_yaml = Some(gd);
             }
-        } else if let Some(ext) = image_ext(&p).filter(|_| thumbnail.is_none() && p.starts_with("_meta_/")) {
+        } else if let Some((is_bg, rank, ext)) = images.wants(&p, "_meta_/") {
             if let Ok(image) = package.read(chunk, &mut budget) {
-                thumbnail = Some((ext.to_string(), image)).filter(|(_, image)| !image.is_empty());
+                images.insert(is_bg, rank, ext, image);
             }
         }
     }
+    let (thumbnail, background) = images.finish();
 
     let mut files: Vec<(&Chunk, (String, u64, Option<String>))> = Vec::new();
     let mut ignored_files: Vec<String> = Vec::new();
@@ -244,7 +245,7 @@ pub(super) fn load_modpkg(path: &Path, archive_size: u64) -> Result<LoadedMod> {
         entries.push(ModEntry { wad, path_hash, path_hint, data }, package.path(chunk).to_string())?;
     }
 
-    Ok(LoadedMod { archive_size, meta, entries: entries.list, game_data_yaml, thumbnail, ignored_files })
+    Ok(LoadedMod { archive_size, meta, entries: entries.list, game_data_yaml, thumbnail, background, ignored_files })
 }
 
 /// The mod's name, version and authors from the metadata chunk, plus the base layer's compiled

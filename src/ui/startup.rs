@@ -8,7 +8,7 @@ use super::library::{add_mod, Imported, LibraryMod};
 use super::messages::Problem;
 use super::settings::{apply_mode_setting, mode_universe, UiSettings, FALLBACK_LOCALE};
 use super::state::SharedApp;
-use crate::apply::state::{game_patch_notice, read_active_mods, read_mods_in_game};
+use crate::apply::state::{forget_built_ahead, game_patch_notice, read_active_mods, read_mods_in_game};
 use crate::catalog::Catalog;
 use crate::game::index::GameIndex;
 use crate::game::livecheck::ContainerStore;
@@ -56,6 +56,7 @@ pub(super) fn read_or_set_aside<T: DeserializeOwned + Default>(
 pub(super) fn open(state_dir: &Path) -> Result<SharedApp> {
     fs::create_dir_all(state_dir)?;
     let state_dir = fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    forget_built_ahead(&state_dir);
     // Downloaded containers, and the paths made up for their slots.
     ContainerStore::global().set_dir(&state_dir.join("cache"));
     crate::apply::state::use_synth_cache(&state_dir.join("cache"));
@@ -124,9 +125,18 @@ pub(super) fn open(state_dir: &Path) -> Result<SharedApp> {
         modes: Mutex::new(mode_universe(index.as_ref())),
         mode_warnings: Mutex::new(read_or_default(&state_dir.join("mode_warnings.json"))),
         mod_notes: Mutex::new(read_or_default(&state_dir.join("mod_notes.json"))),
+        names: Default::default(),
         update: Mutex::default(),
         setup: Mutex::default(),
         token: launch_token(),
+        closing: Mutex::default(),
+        carousel_pick: Mutex::default(),
+        ahead: Default::default(),
+        carousel_index: Mutex::default(),
+        carousel_warming: Mutex::new(false),
+        carousel_pipe: Mutex::default(),
+        carousel_guard: Mutex::default(),
+        carousel_hook_lock: Mutex::default(),
         state_dir,
     })
 }

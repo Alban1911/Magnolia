@@ -57,12 +57,30 @@ pub(super) struct SharedApp {
     /// Per active mod (normalized mod path): its other apply notes, condensed for its card
     /// ([`summarize_mod_warnings`]). Persisted in `mod_notes.json` for the same reason.
     pub(super) mod_notes: Mutex<BTreeMap<String, Notes>>,
+    /// The names of skins for the loading screen.
+    pub(super) names: super::names::Names,
     /// A newer version of Magnolia, and its setup once the user asked for it.
     pub(super) update: Mutex<Option<Release>>,
     pub(super) setup: Mutex<Option<Setup>>,
     /// Random per launch: the served page carries it and sends it with every API request, so other
     /// web pages (which cannot read the page) cannot drive the local server.
     pub(super) token: String,
+    /// The patcher is being stopped because the app closes.
+    pub(super) closing: Mutex<bool>,
+    /// The custom skin picked in champion select.
+    pub(super) carousel_pick: Mutex<Option<super::carousel::CarouselPick>>,
+    /// What is ready to be picked in champion select.
+    pub(super) ahead: super::carousel::Ahead,
+    /// Held while what champion select offers is written.
+    pub(super) carousel_index: Mutex<()>,
+    /// Pictures for champion select are being made.
+    pub(super) carousel_warming: Mutex<bool>,
+    /// Answers the League client while champion select offers custom skins.
+    pub(super) carousel_pipe: Mutex<Option<super::carousel::Server>>,
+    /// Keeps the DLL registered for the League client.
+    pub(super) carousel_guard: Mutex<Option<super::carousel::Guard>>,
+    /// Held while champion select is turned on or off.
+    pub(super) carousel_hook_lock: Mutex<()>,
 }
 
 impl SharedApp {
@@ -117,6 +135,18 @@ impl SharedApp {
 
     pub(super) fn ddragon_cache_path(&self) -> PathBuf {
         self.state_dir.join("library").join("ddragon_champs.json")
+    }
+
+    pub(super) fn ddragon_ids_cache_path(&self) -> PathBuf {
+        self.state_dir.join("library").join("ddragon_champ_ids.json")
+    }
+
+    pub(super) fn champ_select_dir(&self) -> PathBuf {
+        self.state_dir.join("champ_select")
+    }
+
+    pub(super) fn champ_select_art_dir(&self) -> PathBuf {
+        self.state_dir.join("champ_select").join("art")
     }
 
     pub(super) fn save_library(&self, mods: &[LibraryMod]) -> Result<()> {

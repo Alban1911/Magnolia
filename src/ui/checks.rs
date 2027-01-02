@@ -22,7 +22,7 @@ use std::thread;
 
 /// Version of what `conditions_cache.json` holds, part of every key in it. Raise it when planning records
 /// something else about a mod without a new version of the package: every mod is then looked at again.
-const CONDITIONS_CACHE_VERSION: u32 = 27;
+const CONDITIONS_CACHE_VERSION: u32 = 28;
 
 /// What looking at a mod told, remembered between starts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +74,7 @@ impl SharedApp {
     /// Everything conditions depend on besides the mod itself: the install's patch fingerprint, the
     /// catalog version, this build of Magnolia (planning code changes invalidate the cache) and the
     /// container-validity rules with the disabled game modes.
-    fn conditions_env_key(&self, index: &GameIndex) -> String {
+    pub(super) fn conditions_env_key(&self, index: &GameIndex) -> String {
         format!(
             "{}|{}|catalog {}|magnolia {}|{}",
             conditions_cache_marker(),
@@ -90,8 +90,9 @@ impl SharedApp {
     fn conditions_key(&self, d: &ModDescriptor, locale: &str, env_key: &str) -> String {
         let without: String = d.without.iter().map(|h| format!(" without {h:016x}")).collect();
         let under: String = d.under.iter().map(|p| under_mark(&p.to_string_lossy())).collect();
+        let named = d.named.as_ref().map(|c| format!(" named {c}")).unwrap_or_default();
         format!(
-            "{}|{}|{locale}|reduction {}{}{without}{under}|{env_key}",
+            "{}|{}|{locale}|reduction {}{}{without}{under}{named}|{env_key}",
             d.mod_path.display(),
             d.content_id(),
             d.reduction,
@@ -240,6 +241,7 @@ pub(super) fn checking(app: &SharedApp, d: &ModDescriptor) {
 /// Look in the background which mods of the library can be installed, for their cards, and so that
 /// turning one on is quick. Asked again while it runs, it goes over the library again.
 pub(super) fn check_library(app: &Arc<SharedApp>) {
+    super::names::warm(app);
     {
         let mut c = app.checking.lock().unwrap();
         c.asked = true;
@@ -290,7 +292,13 @@ pub(super) fn check_mods(app: &SharedApp) {
             app.checking.lock().unwrap().now = m.name.clone();
             // A mod that makes the check crash is no reason not to look at the others.
             let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                check_alone(app, &m, &settings, &env, false).map(|_| ())
+                let c = check_alone(app, &m, &settings, &env, false)?;
+                // With its name too: putting it in then starts from what is known.
+                if let Some(champion) = super::names::base_skin_of(&m) {
+                    let named = ModDescriptor { named: Some(champion), ..c.descriptor() };
+                    let _ = app.get_or_extract_conditions(&named, &settings.locale, &env);
+                }
+                anyhow::Ok(())
             }));
             if checked.is_err() {
                 log::error(format!("checking {} crashed", m.name));
@@ -298,6 +306,9 @@ pub(super) fn check_mods(app: &SharedApp) {
             done.insert(m.id);
         }
         if !interrupted {
+            if settings.champ_select_carousel {
+                super::carousel::refresh_index(app);
+            }
             return;
         }
     }

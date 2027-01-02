@@ -96,6 +96,7 @@ fn descriptor(files: &str, install: &Install) -> Result<ModDescriptor> {
         name: loaded.meta.name,
         mod_path,
         under: files.collect(),
+        named: None,
         ..ModDescriptor::default()
     })
 }

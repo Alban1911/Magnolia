@@ -5,7 +5,9 @@ use crate::files::norm_path;
 use crate::game::livecheck;
 use crate::planning::stack_solver::{ModDescriptor, SolvedModPlan};
 use crate::ui::jobs::log_some;
+use crate::ui::library::LibraryMod;
 use crate::ui::messages::combined_with;
+use crate::ui::names::base_skin_of;
 use crate::ui::notes::{summarize_mod_warnings, Notes};
 use crate::ui::state::SharedApp;
 
@@ -48,6 +50,10 @@ pub(super) fn record_notes(app: &SharedApp, plan: &SolvedModPlan, outcome: &Appl
         0 => {}
         1 => notes.minor.push("1 picture comes from a newer mod that changes it too.".to_string()),
         n => notes.minor.push(format!("{n} pictures come from newer mods that change them too.")),
+    }
+    let unnamed = |m: &LibraryMod| norm_path(&m.mod_path) == key && base_skin_of(m).is_some();
+    if desc.named.is_none() && app.mods.lock().unwrap().iter().any(unnamed) {
+        notes.minor.push("The loading screen shows the champion's name for it, not its own.".to_string());
     }
     let mut cards = vec![(key, notes)];
     if !desc.under.is_empty() {

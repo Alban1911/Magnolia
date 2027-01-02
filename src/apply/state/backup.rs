@@ -20,6 +20,8 @@ pub(super) struct BuiltMount {
     pub(super) target_rel: String,
     pub(super) container_id: String,
     pub(super) built_path: PathBuf,
+    /// Its SHA-256 and layout, when they are known.
+    pub(super) identity: Option<(String, String)>,
     /// Offsets of the slots written.
     pub(super) used_offsets: Vec<u32>,
 }
@@ -42,7 +44,10 @@ pub(super) fn backup_replaced_wad(
     // are independent: done side by side.
     let (backup, built) = std::thread::scope(|s| {
         let built = s.spawn(|| -> Result<(String, String)> {
-            Ok((sha256_file(&mount.built_path)?, wad_layout(&mount.built_path)?))
+            match &mount.identity {
+                Some(known) => Ok(known.clone()),
+                None => Ok((sha256_file(&mount.built_path)?, wad_layout(&mount.built_path)?)),
+            }
         });
         // Durable and verified before any game file is touched: the original is hashed while it
         // is copied (one read), the flushed copy is read back and must hash the same, and the
@@ -199,11 +204,7 @@ fn commit_new(
 ) -> Result<ActiveState> {
     // Commit order (restore unwinds in reverse): containers are swapped in first, then slots are
     // written. Each patched WAD's layout is recorded (in-place writes keep it).
-    let mut seq = existing
-        .iter()
-        .flat_map(|st| st.replaced_wads.iter().map(|r| r.seq).chain(st.patched_slots.iter().map(|p| p.seq)))
-        .max()
-        .unwrap_or(0);
+    let mut seq = existing.as_ref().map(ActiveState::last_seq).unwrap_or(0);
     for rw in &mut new_wads {
         seq += 1;
         rw.seq = seq;

@@ -109,7 +109,7 @@ pub(super) fn decode_dxt5(level: &[u8], w: usize, h: usize) -> Vec<u8> {
 
 /// `(width, height, BGRA pixels)` of the largest level of a `TEX\0` or `DDS ` (DXT1, DXT3, DXT5 or
 /// uncompressed 32-bit pixels: BGRA, or RGBA when the masks of a DDS say so).
-pub(super) fn decode_top_level(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+pub fn decode_top_level(data: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     let check = |w: usize, h: usize, what: &str| {
         if w == 0 || h == 0 || w > MAX_DECODED_EDGE || h > MAX_DECODED_EDGE {
             bail!("invalid {what} dimensions {w}x{h}");

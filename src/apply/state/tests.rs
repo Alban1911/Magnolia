@@ -142,6 +142,7 @@ fn directives_compare_in_canonical_form() {
         spare_used: Vec::new(),
         without: Vec::new(),
         under: Vec::new(),
+        named: None,
     };
     let back: AppliedRecord = serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
     assert_eq!(back, rec);
@@ -208,7 +209,13 @@ fn a_wad_is_never_both_mounted_over_and_patched() {
     let slot = wad::Toc::parse(&fake_wad(&[(1, b"aaaa".to_vec())]).0).unwrap().iter().next().copied().unwrap();
     // `mounts`: the part's new containers; `used`: mounted before it; `patched`: patched before it.
     let check = |mounts: &[&str], patches: &[&str], used: &[&str], patched: &[&str]| {
-        let target = |m: &&str| Target { mount: m.to_string(), cw: &cw, joined: false, file: PathBuf::from("built") };
+        let target = |m: &&str| Target {
+            mount: m.to_string(),
+            cw: &cw,
+            joined: false,
+            file: PathBuf::from("built"),
+            identity: None,
+        };
         let targets: Vec<Target> = mounts.iter().map(target).collect();
         let patches: Vec<StockSlotPatch> =
             patches.iter().map(|p| StockSlotPatch::new(p, &slot, b"bbbb".to_vec(), String::new())).collect();

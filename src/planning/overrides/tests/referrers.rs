@@ -861,6 +861,40 @@ fn fixed_referrer_stock_textures_are_rescued_in_place() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// An icon that misses its slot, which a BIN and a script name: it moves for the BIN, as it is, and a smaller copy goes
+/// to its slot for the script. Without lower quality allowed the script keeps the original, and it says so.
+#[test]
+fn an_icon_a_script_names_too_goes_to_both_places() {
+    let root = tmp_root("plan_icon_copy");
+    let (icon, bin) = ("assets/characters/zed/hud/icons2d/zed_w.dds", "data/characters/zed/zed.bin");
+    let script = lua_with(&["ASSETS/Characters/Zed/HUD/Icons2D/Zed_W.dds"]);
+    let champion = vec![(icon, 3, dxt1_dds_64(1, 96)), (bin, 3, bin_with_refs(&[icon], true))];
+    fake_install(
+        &root,
+        &[
+            ("DATA/FINAL/Champions/Zed.wad.client", champion),
+            ("DATA/FINAL/Scripts.wad.client", vec![("data/buffs/zed_w.luaobj", 3, script)]),
+        ],
+    );
+    let gi = GameIndex::build(&root).unwrap();
+    let env = env_of(&gi);
+    let new = detailed_dxt5_dds_64(11);
+    let p = plan(&[input("zed.wad.client", icon, &new)], &env).unwrap();
+    assert!(p.unplaceable.is_empty(), "{:?}", p.unplaceable);
+    let moved = p.files.iter().find(|f| f.path_hash == wad::path_hash(icon)).unwrap();
+    assert!(moved.is_relocated() && *moved.data == new[..], "the BIN gets it as it is");
+    let [copy] = &p.copies[..] else { panic!("{:?}", p.copies) };
+    assert!(copy.path_hash == moved.path_hash && copy.data[84..88] == *b"DXT1" && copy.data.len() == 2176);
+    assert!(p.stock_writes().contains(&("data/final/champions/zed.wad.client".into(), copy.path_hash)));
+    let kept = |p: &OverridePlan| p.warnings.iter().any(|w| w.contains("do not follow the move"));
+    assert!(!kept(&p) && p.quality_matters, "{:?}", p.warnings);
+    assert!(p.warnings.iter().any(|w| w.starts_with("1 moved texture(s)")), "{:?}", p.warnings);
+
+    let p = plan(&[input("zed.wad.client", icon, &new)], &env.with_lossless(true)).unwrap();
+    assert!(p.copies.is_empty() && kept(&p) && p.quality_matters, "{:?}", p.warnings);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Two icons the game stores as one chunk: only one of them can be shown. It says which, and installs one
 /// picture for both without a word when they are the same.
 #[test]

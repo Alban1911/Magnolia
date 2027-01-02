@@ -9,6 +9,7 @@ use crate::files::norm_path;
 use crate::formats::propbin::{
     decode_object, encode_object, fnv1a_32, BinField, BinObject, BinValue, PropBin, KIND_U32,
 };
+use crate::formats::rst::{key_hash, tests::table, StringTable};
 use crate::formats::textures::tests::tiny_tex;
 use crate::formats::wad;
 use crate::planning::overrides::test_support::{bin_with_refs, noise};
@@ -28,6 +29,12 @@ const MODS: [(&str, &str); 5] = [
     ("d", "DATA/FINAL/UI.wad.client"),
     ("m", "DATA/FINAL/Maps/Shipping/Map11.wad.client"),
 ];
+/// The WADs of [`Applied::with_champion`].
+const ANA: &str = "DATA/FINAL/Champions/Ana.wad.client";
+const BO: &str = "DATA/FINAL/Champions/Bo.wad.client";
+const TEXTS: &str = "DATA/FINAL/Localized/Global.fr_FR.wad.client";
+const TABLE: &str = "data/menu/en_us/lol.stringtable";
+const RECORD: &str = "data/characters/ana/ana.bin";
 const ALL: [&str; 4] = ["a", "b", "c", "d"];
 /// Decoded sizes of the three files every mod needs a slot for: each fits the slots of one container
 /// only (once the larger ones are taken).
@@ -184,6 +191,17 @@ impl Stage {
     pub(super) fn all_shown(&self, mods: &[&str]) -> bool {
         mods.iter().all(|m| self.shown(m).is_some())
     }
+}
+
+/// The record of a champion with the name `key`.
+fn ana_record(key: &str, number: u32) -> Vec<u8> {
+    let class_hash = fnv1a_32("CharacterRecord");
+    let fields = vec![
+        BinField { name: fnv1a_32("name"), value: BinValue::String(key.into()) },
+        BinField { name: fnv1a_32("number"), value: BinValue::Fixed(KIND_U32, number.to_le_bytes().to_vec()) },
+    ];
+    let object = encode_object(&BinObject { path_hash: 7, class_hash, fields }).unwrap();
+    PropBin { classes: vec![class_hash], objects: vec![object], ..PropBin::default() }.to_bytes()
 }
 
 /// The stock WAD of mod `m`.
@@ -719,6 +737,53 @@ impl Applied {
             archive: stage.mod_path("a"),
             stage,
         }
+    }
+
+    /// With a champion, and mods "a", "b" and "m" that each change another file of it, "r" one with its own record of it,
+    /// "t" with its own texts, "pack" one that changes another champion too.
+    pub(crate) fn with_champion(name: &str) -> Applied {
+        let shown = "game_character_displayname_Ana";
+        // Texts that end longer ones: the table has room to win.
+        let long: Vec<(String, String)> = (1..60).map(|n| (format!("line_{n}"), "x".repeat(n))).collect();
+        let mut texts = vec![(shown, "Ana"), ("game_character_skin_displayname_Ana_2", "Ana of the Sea")];
+        texts.extend(long.iter().map(|(k, t)| (k.as_str(), t.as_str())));
+        let (record, file) = (RECORD, |m: &str| format!("assets/characters/ana/{m}.dds"));
+        let mut champion: Files = vec![(record.into(), 3, ana_record(shown, 5))];
+        champion.extend(["a", "b", "m"].map(|m| (file(m), 3, noise(b"DDS ", 600, 1))));
+        let bo: Files = vec![("assets/characters/bo/x.dds".into(), 3, noise(b"DDS ", 600, 1))];
+        let stage =
+            Stage::with(name, vec![(ANA, champion), (BO, bo), (TEXTS, vec![(TABLE.into(), 3, table(&texts))])], &[]);
+        for (i, m) in ["a", "b", "m"].iter().enumerate() {
+            stage.pack(m, None, &[(ANA, file(m), noise(b"DDS ", 500, 2 + i as u32))]);
+        }
+        stage.pack("r", None, &[(ANA, file("m"), noise(b"DDS ", 500, 9)), (ANA, record.into(), ana_record(shown, 6))]);
+        let other = (BO, "assets/characters/bo/x.dds".to_string(), noise(b"DDS ", 500, 8));
+        stage.pack("pack", None, &[(ANA, file("a"), noise(b"DDS ", 500, 7)), other]);
+        stage.pack("t", None, &[(TEXTS, TABLE.into(), table(&[(shown, "Annie"), ("line_1", "y")]))]);
+        stage.apply(&["a"]).unwrap();
+        Applied {
+            catalog: stage.cat.clone(),
+            game: stage.fk.game.clone(),
+            state_dir: stage.fk.state.clone(),
+            archive: stage.mod_path("a"),
+            stage,
+        }
+    }
+
+    /// The text the game has for `key`.
+    pub(crate) fn text(&self, key: &str) -> String {
+        let data = self.stage.read(TEXTS, wad::path_hash(TABLE)).unwrap();
+        let text = StringTable::parse(&data).unwrap().get(key_hash(key)).unwrap_or(b"?").to_vec();
+        String::from_utf8(text).unwrap()
+    }
+
+    /// What the chat calls the champion of [`Applied::with_champion`], and the number in its record.
+    pub(crate) fn in_chat(&self) -> (String, u32) {
+        let bin = PropBin::parse(&self.stage.read(ANA, wad::path_hash(RECORD)).unwrap()).unwrap();
+        let o = decode_object(bin.classes[0], &bin.objects[0]).unwrap();
+        let BinValue::String(key) = &o.fields[0].value else { panic!("{o:?}") };
+        let BinValue::Fixed(KIND_U32, n) = &o.fields[1].value else { panic!("{o:?}") };
+        (self.text(std::str::from_utf8(key).unwrap()), u32::from_le_bytes(n[..].try_into().unwrap()))
     }
 
     /// Whether the icon of [`Applied::with_script_icon`] is another one than the game's.

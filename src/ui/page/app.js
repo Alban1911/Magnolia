@@ -16,12 +16,14 @@ let localImporting = false;
 let localPicking = false;
 let deleteTarget = null;
 let checkingContainers = false; // asked for in the settings
+let carouselGoes = null; // on (true) or off: what the Champ Select switch was just asked for
+let artBusy = false;
 let renderedGridKey = '';
 const rendered = {}; // what `banners`, `messages` and `championGroup` show
 const dismissed = new Set(); // texts the user dismissed
 let updating = false; // the new version is being downloaded
 let updateLater = ''; // the version the user does not want now
-const pendingToggles = new Map(); // modId -> { enabled, seq }
+const pendingToggles = new Map(); // modId -> { enabled, always_active, seq }
 let toggleSeq = 0;
 
 // Errors of this page go into the log: a few, they may repeat.
@@ -109,9 +111,17 @@ function applyPendingToggles(s) {
   if (!s || !Array.isArray(s.mods) || pendingToggles.size === 0) return s;
   for (const m of s.mods) {
     const p = pendingToggles.get(m.id);
-    if (p !== undefined) m.enabled = p.enabled;
+    if (p !== undefined) {
+      m.enabled = p.enabled;
+      m.always_active = p.always_active;
+    }
   }
   return s;
+}
+
+function skinModeOf(m) {
+  if (!m.enabled) return 'off';
+  return m.always_active ? 'always' : 'carousel';
 }
 
 let pollTimer = null;
@@ -244,10 +254,59 @@ function render() {
   if (!champions.has(activeChampion)) activeChampion = null;
   renderChampionBar(champions);
   const shown = champions.get(activeChampion) || inCategory;
-  document.getElementById('countText').textContent =
-    (state.patcher_active && state.settings.stop_on_close ? 'Keep Magnolia open while you play · ' : '')
-    + `${shown.filter(m => m.enabled).length} of ${shown.length} enabled`;
+  const carouselOn = !!state.settings.champ_select_carousel;
+  renderOffer();
+  const prefix = state.patcher_active && state.settings.stop_on_close ? 'Keep Magnolia open while you play · ' : '';
+  if (carouselOn && activeFilter === 'skin') {
+    const selected = shown.filter(m => m.enabled).length;
+    const always = shown.filter(m => m.enabled && m.always_active).length;
+    const picked = shown.filter(m => m.picked && m.enabled).length;
+    document.getElementById('countText').textContent =
+      prefix + `${selected} of ${shown.length} in Champ Select${always ? ` · ${always} always` : ''}${picked ? ` · ${picked} picked` : ''}`;
+  } else {
+    const enabledCount = shown.filter(m => m.enabled).length;
+    document.getElementById('countText').textContent = prefix + `${enabledCount} of ${shown.length} enabled`;
+  }
   renderContent(shown, champions);
+  if (dialog?.id === 'modOverlay' && editTarget) renderModArt(findMod(editTarget.id) || editTarget);
+}
+
+// Why the skins can't be offered in champion select on this PC, or ''.
+function offerProblem() {
+  const info = state.carousel || {};
+  if (info.hook_status === 'foreign') return `another tool is registered for the League client (${info.foreign_debugger || 'unknown'}). Turn it off first.`;
+  return info.dll_present ? '' : 'magnolia_client.dll is missing. Install Magnolia again.';
+}
+
+// The switch that offers the skins in champion select. What it needs from the user is a banner: `offerBanner`.
+function renderOffer() {
+  const on = !!state.settings.champ_select_carousel;
+  const busy = carouselGoes !== null;
+  const problem = on ? '' : offerProblem();
+  const sw = document.getElementById('offerSwitch');
+  sw.disabled = localImporting || busy || !!problem;
+  sw.setAttribute('aria-checked', String(busy ? carouselGoes : on));
+  sw.setAttribute('aria-busy', String(busy));
+  sw.classList.toggle('waiting', on && !busy && state.carousel?.hook_status !== 'active');
+  sw.title = busy ? 'Windows may ask for your permission.'
+    : problem ? `Not available: ${problem}`
+    : on ? 'Your skins are offered in champion select while Magnolia is open. If League is in a queue or a match, they appear after it.'
+    : 'Pick your custom skins in the champion select of the League client';
+}
+
+// What champion select needs from the user, or ''.
+function offerBanner() {
+  const status = state.carousel?.hook_status;
+  if (carouselGoes !== null || status === 'active') return '';
+  const banner = (text, button) =>
+    `<div class="banner banner-warn"><span>${esc(text)}</span><button class="btn btn-outline btn-xs" data-offer>${button}</button></div>`;
+  if (state.settings.champ_select_carousel) {
+    const problem = offerProblem();
+    return problem ? banner(`Your skins are not offered in champion select: ${problem}`, 'Try again')
+      : banner('Your skins are not offered in champion select yet: Windows needs your permission.', 'Ask again');
+  }
+  return ['leftover', 'stale'].includes(status)
+    ? banner('Magnolia was not closed as usual and is still registered for the League client.', 'Clean up') : '';
 }
 
 // The button that starts and stops the patcher and tells what it does, and the one that disables all mods.
@@ -305,6 +364,7 @@ function renderBanners() {
   if (state.state_error) {
     banners.push(`<div class="banner banner-error"><span>${esc(state.state_error)}</span></div>`);
   }
+  banners.push(offerBanner());
   const update = state.update;
   if (update && update.version !== updateLater) {
     const buttons = update.can_install
@@ -428,9 +488,10 @@ function renderContent(shown, champions) {
   }
 
   // The same cards as before are changed in place, which keeps the switches moving smoothly.
+  const carouselOn = !!state.settings.champ_select_carousel;
   const head = asList() || activeChampion === null ? ''
     : `<div class="champion-head"><button class="btn btn-ghost btn-xs" data-back>${BACK_SVG}Back</button><h3>${esc(championName(activeChampion))}</h3></div>`;
-  const gridKey = head + JSON.stringify(shown.map(m => [m.id, !!m.has_thumb, m.name, m.category]));
+  const gridKey = `${carouselOn}|` + head + JSON.stringify(shown.map(m => [m.id, !!m.has_thumb, m.name, m.category]));
   if (!show(gridKey, () => `${head}<div class="grid">${shown.map(renderCard).join('')}</div>`)) {
     shown.forEach(updateCard);
   }
@@ -440,9 +501,16 @@ function renderContent(shown, champions) {
 function updateCard(m) {
   const card = document.querySelector(`.card[data-mod-id="${CSS.escape(m.id)}"]`);
   if (!card) return;
+  const inCarousel = !!state?.settings?.champ_select_carousel && m.category === 'skin';
   card.classList.toggle('enabled', !!m.enabled);
-  const sw = card.querySelector('.switch');
-  if (sw) sw.setAttribute('aria-checked', m.enabled ? 'true' : 'false');
+  const mode = card.querySelector(`.modes input[value="${skinModeOf(m)}"]`);
+  if (mode) mode.checked = true;
+  card.querySelector('.switch')?.setAttribute('aria-checked', m.enabled ? 'true' : 'false');
+  const pillSlot = card.querySelector('.carousel-pill-slot');
+  if (pillSlot) {
+    const html = inCarousel ? carouselPillHtml(m) : '';
+    if (pillSlot.innerHTML !== html) pillSlot.innerHTML = html;
+  }
   const dot = card.querySelector('.live-dot');
   if (dot) dot.style.display = m.applied ? '' : 'none';
   // Rebuilt only when its content changes (keeps an open popover open).
@@ -494,17 +562,43 @@ function modNotes(m) {
   return refused + [m.outdated?.text, ...(m.warnings || []), skipNotice(m), ...(m.notes || [])].filter(Boolean).map(w => `<li>${esc(w)}</li>`).join('');
 }
 
+function carouselPillHtml(m) {
+  if (m.picked && m.enabled) {
+    return '<span class="carousel-pill picked" title="Currently picked in League\'s Champ Select">Picked</span>';
+  }
+  return '';
+}
+
 function renderChampion(c, itsMods) {
+  const carouselOn = !!state?.settings?.champ_select_carousel;
   const on = itsMods.filter(m => m.enabled).length;
+  const always = carouselOn ? itsMods.filter(m => m.enabled && m.always_active).length : 0;
+  const picked = carouselOn ? itsMods.filter(m => m.picked && m.enabled).length : 0;
   const withPicture = itsMods.find(m => m.has_thumb);
   const picture = c ? `/champion/${encodeURIComponent(c)}`
     : withPicture && `/api/thumb/${encodeURIComponent(withPicture.id)}`;
+  const statusText = carouselOn
+    ? (on ? ` · <b>${on} in Champ Select</b>${always ? ` · <b>${always} always</b>` : ''}${picked ? ' · <b>picked</b>' : ''}` : '')
+    : (on ? ` · <b>${on} on</b>` : '');
   return `
     <button class="champion ${on ? 'enabled' : ''}" data-champion="${esc(c)}">
       <span class="champion-face">${esc(championName(c).slice(0, 2))}${picture ? `<img src="${picture}" alt="" draggable="false" onerror="this.remove()" />` : ''}</span>
       <span class="champion-name">${esc(championName(c))}</span>
-      <span class="champion-count">${itsMods.length} skin${itsMods.length === 1 ? '' : 's'}${on ? ` · <b>${on} on</b>` : ''}</span>
+      <span class="champion-count">${itsMods.length} skin${itsMods.length === 1 ? '' : 's'}${statusText}</span>
     </button>`;
+}
+
+// When a skin is in the game, with Champ Select on.
+function renderModes(m) {
+  const id = esc(m.id);
+  const mode = (key, label, tip) =>
+    `<label title="${tip}"><input type="radio" name="mode-${id}" value="${key}" ${skinModeOf(m) === key ? 'checked' : ''} onchange="setSkinMode('${id}', '${key}')" />${label}</label>`;
+  return `
+    <div class="modes" role="radiogroup" aria-label="When to use ${esc(m.name)}">
+      ${mode('off', 'Off', 'Not offered in champion select and not in the game')}
+      ${mode('carousel', 'Champ Select', 'Offered in champion select, in the game only when you pick it')}
+      ${mode('always', 'Always', 'In the game whether you pick it or not')}
+    </div>`;
 }
 
 function renderCard(m) {
@@ -513,9 +607,14 @@ function renderCard(m) {
   if (m.author) subParts.push('by ' + m.author);
   else subParts.push(fmtMb(m.file_size));
 
+  const inCarousel = !!state?.settings?.champ_select_carousel && m.category === 'skin';
+
   const preview = m.has_thumb
     ? `<img src="/api/thumb/${encodeURIComponent(m.id)}" alt="" draggable="false" />`
     : `<div class="card-placeholder"><div class="glyph">${esc((m.champion || m.name || '?').slice(0, 2))}</div><div style="font-size:0.72rem">${esc(fmtMb(m.file_size))}</div></div>`;
+
+  const toggle = inCarousel ? ''
+    : `<button class="switch" role="switch" aria-checked="${m.enabled ? 'true' : 'false'}" aria-label="Toggle ${esc(m.name)}" onclick="toggleMod('${esc(m.id)}')"><span class="switch-thumb"></span></button>`;
 
   return `
     <div class="card ${m.enabled ? 'enabled' : ''}" data-mod-id="${esc(m.id)}">
@@ -523,6 +622,7 @@ function renderCard(m) {
         ${preview}
         <span class="card-badge">${esc(catLabel(m.category))}</span>
         <button class="card-del" title="Remove mod" aria-label="Remove mod" onclick="askDelete('${esc(m.id)}')">${TRASH_SVG}</button>
+        ${inCarousel ? renderModes(m) : ''}
       </div>
       <div class="card-footer">
         <div class="card-meta">
@@ -533,10 +633,9 @@ function renderCard(m) {
             <span class="card-sub-text" title="${esc(subParts.join(' · '))}">${esc(subParts.join(' · '))}</span>
           </div>
         </div>
+        <span class="carousel-pill-slot">${inCarousel ? carouselPillHtml(m) : ''}</span>
         <button class="btn btn-ghost btn-icon card-gear" title="Mod settings" aria-label="Settings of ${esc(m.name)}" onclick="openModSettings('${esc(m.id)}')">${GEAR_SVG}</button>
-        <button class="switch" role="switch" aria-checked="${m.enabled ? 'true' : 'false'}" aria-label="Toggle ${esc(m.name)}" onclick="toggleMod('${esc(m.id)}')">
-          <span class="switch-thumb"></span>
-        </button>
+        ${toggle}
       </div>
     </div>`;
 }
@@ -544,6 +643,8 @@ function renderCard(m) {
 // A new version of Magnolia: its setup runs once the window is closed.
 document.getElementById('banners').addEventListener('click', async (e) => {
   if (e.target.closest('[data-release]')) api('POST', '/api/open-release').catch(e => fail(e.message));
+  // Ask again for what is on, or remove what was left.
+  if (e.target.closest('[data-offer]')) offerSkins(!!state.settings.champ_select_carousel);
   if (e.target.closest('[data-later]')) {
     updateLater = state.update.version;
     render();
@@ -596,8 +697,84 @@ window.replaceEarlier = async (old, id, button) => {
   select.value = findMod(id)?.category || select.value;
 };
 
-// Settings of one mod: name and category.
+// Settings of one mod: name, category, and Champ Select art for skins.
 let editTarget = null;
+function renderModArt(m) {
+  const isSkin = m && m.category === 'skin';
+  const field = document.getElementById('modArtField');
+  const form = document.getElementById('modForm');
+  field.hidden = !isSkin;
+  form.classList.toggle('modal-wide', isSkin);
+  if (!isSkin) return;
+
+  const art = m.art || {};
+  const id = encodeURIComponent(m.id);
+  const showSlot = (img, empty, has, scanned, url) => {
+    if (has || !scanned) {
+      if (img.dataset.src !== url) {
+        img.dataset.src = url;
+        img.onload = () => { img.hidden = false; empty.hidden = true; };
+        img.onerror = () => { img.hidden = true; empty.hidden = false; };
+        img.src = url;
+      }
+      if (has) {
+        img.hidden = false;
+        empty.hidden = true;
+      }
+    } else {
+      img.hidden = true;
+      img.dataset.src = '';
+      img.removeAttribute('src');
+      empty.hidden = false;
+    }
+  };
+  showSlot(
+    document.getElementById('modArtBgImg'),
+    document.getElementById('modArtBgEmpty'),
+    !!art.has_bg,
+    !!art.bg_scanned,
+    `/api/carousel/bg/${id}?v=${art.bg_version || 0}`,
+  );
+  showSlot(
+    document.getElementById('modArtTileImg'),
+    document.getElementById('modArtTileEmpty'),
+    !!art.has_tile,
+    !!art.tile_scanned,
+    `/api/carousel/tile/${id}?v=${art.tile_version || 0}`,
+  );
+
+  document.getElementById('modArtBgReset').hidden = !art.custom_bg;
+  document.getElementById('modArtTileReset').hidden = !art.custom_tile;
+  for (const idBtn of ['modArtBgReplace', 'modArtBgReset', 'modArtTileReplace', 'modArtTileReset']) {
+    document.getElementById(idBtn).disabled = artBusy;
+  }
+}
+async function changeModArt(kind, reset) {
+  if (!editTarget || artBusy) return;
+  artBusy = true;
+  renderModArt(findMod(editTarget.id) || editTarget);
+  try {
+    let body = { id: editTarget.id, kind };
+    if (reset) {
+      body.reset = true;
+    } else {
+      const { path } = await api('POST', '/api/carousel/pick-art');
+      if (!path) return;
+      body.path = path;
+    }
+    await act('/api/carousel/art', body, 'modError');
+  } catch (e) {
+    document.getElementById('modError').textContent = e.message;
+  } finally {
+    artBusy = false;
+    if (editTarget) renderModArt(findMod(editTarget.id) || editTarget);
+  }
+}
+document.getElementById('modArtBgReplace').onclick = () => changeModArt('bg', false);
+document.getElementById('modArtBgReset').onclick = () => changeModArt('bg', true);
+document.getElementById('modArtTileReplace').onclick = () => changeModArt('tile', false);
+document.getElementById('modArtTileReset').onclick = () => changeModArt('tile', true);
+
 window.openModSettings = (id) => {
   const m = findMod(id);
   if (!m) return;
@@ -607,6 +784,7 @@ window.openModSettings = (id) => {
   const notes = modNotes(m);
   document.getElementById('modNotes').innerHTML = notes;
   document.getElementById('modNotesField').style.display = notes ? '' : 'none';
+  renderModArt(m);
   openDialog('modOverlay', document.getElementById('modName'));
 };
 document.getElementById('modForm').onsubmit = async (e) => {
@@ -620,10 +798,26 @@ window.toggleMod = async (id) => {
   if (!m) return;
   const enabled = !m.enabled;
   const seq = ++toggleSeq;
-  pendingToggles.set(id, { enabled, seq });
+  pendingToggles.set(id, { enabled, always_active: false, seq });
   m.enabled = enabled;
+  m.always_active = false;
   render();
   await act('/api/toggle', { id, enabled });
+  if (pendingToggles.get(id)?.seq === seq) pendingToggles.delete(id);
+  refresh();
+};
+
+window.setSkinMode = async (id, mode) => {
+  const m = findMod(id);
+  if (!m) return;
+  const enabled = mode !== 'off';
+  const always_active = mode === 'always';
+  const seq = ++toggleSeq;
+  pendingToggles.set(id, { enabled, always_active, seq });
+  m.enabled = enabled;
+  m.always_active = always_active;
+  render();
+  await act('/api/toggle', { id, mode });
   if (pendingToggles.get(id)?.seq === seq) pendingToggles.delete(id);
   refresh();
 };
@@ -725,7 +919,16 @@ document.getElementById('content').onclick = (e) => {
   page.scrollTop = tile ? 0 : championsScroll;
 };
 
-// Settings dialog
+async function offerSkins(on) {
+  if (!state || carouselGoes !== null) return;
+  carouselGoes = on;
+  render();
+  await act('/api/carousel/toggle', { enabled: on });
+  carouselGoes = null;
+  render();
+}
+document.getElementById('offerSwitch').onclick = () => offerSkins(!state?.settings.champ_select_carousel);
+
 function openSettings() {
   if (!state) return;
   document.getElementById('gameDirInput').value = state.settings.game_dir || '';

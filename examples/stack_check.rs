@@ -7,6 +7,7 @@
 //!   --groups=2,3        solve every group of 2 and of 3 of them instead (one line each)
 //!   --sets=a+b,a+c      solve these groups instead (ids)
 //!   --reduction=<step>  lower the texture quality of every mod by this step (0 to 12)
+//!   --named=id:champion  give these skins their name on the loading screen (ids, separated by commas)
 //!   --dry-apply-all     also dry-apply every solved stack: each mod planned again from its recorded
 //!                       slots and written to container copies in <state_dir>/built, one after another,
 //!                       then the copies checked from scratch
@@ -63,7 +64,12 @@ fn main() -> Result<()> {
     }
     let reduction = options.value("--reduction=").map_or(Ok(0), str::parse).context("--reduction")?;
     let install = common::open(game_dir, state_dir)?;
-    let mods = library_mods(state_dir, ids, reduction)?;
+    let mut mods = library_mods(state_dir, ids, reduction)?;
+    for (id, champion) in options.list("--named=").filter_map(|n| n.split_once(':')) {
+        let d =
+            mods.iter_mut().find(|d| d.id == id).ok_or_else(|| anyhow!("--named: '{id}' is not one of the mods"))?;
+        d.named = Some(champion.to_lowercase());
+    }
     let env = StackEnv::new(&install.index, &install.catalog, &install.locale).keeping_open();
     if options.has("--apply") {
         scratch_only("--apply", game_dir)?;
@@ -90,6 +96,7 @@ fn library_mods(state_dir: &Path, ids: &[String], reduction: u8) -> Result<Vec<M
                 reduction,
                 without: Vec::new(),
                 under: Vec::new(),
+                named: None,
                 lossless: false,
             })
         })

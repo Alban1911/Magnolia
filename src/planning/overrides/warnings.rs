@@ -61,6 +61,15 @@ pub fn kept_original_warning(items: &[(String, Vec<String>)]) -> Option<String> 
     })
 }
 
+/// The one warning for the `n` moved textures that are also in their own slot ([`copy_in_place`](super::copy_in_place)).
+pub fn copies_warning(n: usize) -> Option<String> {
+    (n > 0).then(|| {
+        format!(
+            "{n} moved texture(s) were also written to their own stock slot, encoded to fit it, for the files that are not BINs and name them there (such as compiled Lua scripts)"
+        )
+    })
+}
+
 /// The one warning for files written in place whose chunk other paths share too (`<label> (<n> other
 /// path(s))` each); `None` when there are none.
 pub(super) fn shared_data_warning(files: &[String]) -> Option<String> {

@@ -59,8 +59,12 @@ pub struct LoadedMod {
     pub entries: Vec<ModEntry>,
     /// The `game_data.yaml` of the base layer: edits of property BINs (see [`super::gamedata`]).
     pub game_data_yaml: Option<String>,
-    /// The first picture next to the metadata: extension and bytes.
+    /// The picture next to the metadata (`META/image.*` / `_meta_/image.*`, else another `META/`
+    /// picture): extension and bytes.
     pub thumbnail: Option<(String, Vec<u8>)>,
+    /// Dedicated background picture next to the metadata (`META/background.*` /
+    /// `_meta_/background.*`): extension and bytes.
+    pub background: Option<(String, Vec<u8>)>,
     /// Archive members that were NOT loaded as mod content, each with the reason in parentheses
     /// (e.g. a .fantome file outside `META/` and `WAD/`, or a `WAD/` member that is not inside a
     /// `<name>.wad[.client]` folder): whatever they contain is not installed.
@@ -93,6 +97,7 @@ impl LoadedMod {
             entries: idx.iter().map(|&i| self.entries[i].clone()).collect(),
             game_data_yaml: self.game_data_yaml.clone(),
             thumbnail: None,
+            background: None,
             ignored_files: self.ignored_files.clone(),
         }
     }
@@ -143,10 +148,59 @@ fn entry_path(inner: &str) -> (u64, Option<String>) {
     }
 }
 
-/// Extension of a picture's (lowercase) name.
-fn image_ext(name: &str) -> Option<&str> {
+/// Extension of a picture's (lowercase) name, and its preference rank (`.png` first, then JPEG,
+/// then WebP).
+fn image_ext_rank(name: &str) -> Option<(&str, u8)> {
     let (_, ext) = name.rsplit_once('.')?;
-    matches!(ext, "png" | "jpg" | "jpeg" | "webp").then_some(ext)
+    match ext {
+        "png" => Some((ext, 0)),
+        "jpg" | "jpeg" => Some((ext, 1)),
+        "webp" => Some((ext, 2)),
+        _ => None,
+    }
+}
+
+/// Deterministic selection of `background.*` and `image.*` (or fallback picture) from `META/` or
+/// `_meta_/`, independent of archive entry order.
+#[derive(Default)]
+struct MetaImages {
+    background: Option<(u8, String, Vec<u8>)>,
+    thumbnail: Option<(u8, String, Vec<u8>)>,
+}
+
+impl MetaImages {
+    /// Whether `lower_path` (under `prefix`, e.g. `"meta/"` or `"_meta_/"`) would improve either
+    /// slot. Returns `(is_background, rank, ext)` when the caller should read the entry bytes.
+    fn wants(&self, lower_path: &str, prefix: &str) -> Option<(bool, u8, String)> {
+        let rest = lower_path.strip_prefix(prefix)?;
+        let (ext, ext_rank) = image_ext_rank(rest)?;
+        let is_direct = !rest.contains('/');
+        let file = rest.rsplit('/').next().unwrap_or(rest);
+        let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+        let depth_penalty = if is_direct { 0 } else { 4 };
+        let (is_bg, rank) = match stem {
+            "background" => (true, ext_rank + depth_penalty),
+            "image" => (false, ext_rank + depth_penalty),
+            _ => (false, 10 + ext_rank + depth_penalty),
+        };
+        let current = if is_bg { &self.background } else { &self.thumbnail };
+        let better = current.as_ref().is_none_or(|(r, _, _)| rank < *r);
+        better.then(|| (is_bg, rank, ext.to_string()))
+    }
+
+    fn insert(&mut self, is_bg: bool, rank: u8, ext: String, data: Vec<u8>) {
+        if data.is_empty() {
+            return;
+        }
+        let slot = if is_bg { &mut self.background } else { &mut self.thumbnail };
+        if slot.as_ref().is_none_or(|(r, _, _)| rank < *r) {
+            *slot = Some((rank, ext, data));
+        }
+    }
+
+    fn finish(self) -> (Option<(String, Vec<u8>)>, Option<(String, Vec<u8>)>) {
+        (self.thumbnail.map(|(_, e, d)| (e, d)), self.background.map(|(_, e, d)| (e, d)))
+    }
 }
 
 /// The files of a mod, with where each came from.

@@ -33,6 +33,7 @@ impl StateDirs {
 }
 
 /// One aligned chunk to write at a physical offset of a container.
+#[derive(Clone)]
 pub(crate) struct SlotWrite {
     pub(crate) off: u32,
     pub(crate) bytes: Vec<u8>,
@@ -44,6 +45,7 @@ pub(super) fn slot_bytes(writes: &[SlotWrite]) -> Vec<(u64, &[u8])> {
 }
 
 /// Aligned bytes to write over one slot of a stock game WAD that is NOT replaced (stubs, in-place BINs, fonts).
+#[derive(Clone)]
 pub(crate) struct StockSlotPatch {
     /// Relative path under Game\ of the patched WAD.
     pub(crate) target_rel: String,

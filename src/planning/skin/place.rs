@@ -331,7 +331,7 @@ impl<'p, 'v, 'c> Placing<'p, 'v, 'c> {
         self.shaders_used.sort();
         self.shaders_used.dedup();
         let who = self.input.an.who();
-        let kept = kept_original_warning(&self.skin.kept_original);
+        let kept = copies_warning(self.skin.copies).into_iter().chain(kept_original_warning(&self.skin.kept_original));
         SkinPlan {
             fills: self.fill.fills,
             stock_writes: self.stock_writes,

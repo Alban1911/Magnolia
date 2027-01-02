@@ -18,6 +18,10 @@
           <img src="/logo.png" alt="Magnolia" />
         </div>
         <h1>Magnolia</h1>
+        <button id="offerSwitch" class="offer" role="switch" aria-checked="false">
+          Champ Select
+          <span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span>
+        </button>
       </div>
 
       <div class="actions">
@@ -154,6 +158,37 @@
       <div class="field">
         <label for="modCategory">Category</label>
         <select id="modCategory" class="input" style="cursor:pointer"></select>
+      </div>
+      <div class="field" id="modArtField" hidden>
+        <label>Champ Select art <span class="tip" title="Auto-generated from the mod's background.png, image.png, or splash art. Skins with no bundled art use League's real splash and tile unless you set a custom image here.">?</span></label>
+        <div class="art-grid">
+          <div class="art-slot">
+            <div class="art-preview art-preview-bg">
+              <img id="modArtBgImg" alt="Champ Select background" draggable="false" hidden />
+              <div id="modArtBgEmpty" class="art-empty" hidden><span>Uses game's real splash</span></div>
+            </div>
+            <div class="art-slot-bar">
+              <span class="art-slot-name">Background</span>
+              <div class="art-slot-actions">
+                <button type="button" id="modArtBgReset" class="btn btn-ghost btn-xs" hidden>Reset</button>
+                <button type="button" id="modArtBgReplace" class="btn btn-outline btn-xs">Replace…</button>
+              </div>
+            </div>
+          </div>
+          <div class="art-slot">
+            <div class="art-preview art-preview-tile">
+              <img id="modArtTileImg" alt="Champ Select tile" draggable="false" hidden />
+              <div id="modArtTileEmpty" class="art-empty" hidden><span>Uses game's real tile</span></div>
+            </div>
+            <div class="art-slot-bar">
+              <span class="art-slot-name">Tile</span>
+              <div class="art-slot-actions">
+                <button type="button" id="modArtTileReset" class="btn btn-ghost btn-xs" hidden>Reset</button>
+                <button type="button" id="modArtTileReplace" class="btn btn-outline btn-xs">Replace…</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="field" id="modNotesField">
         <label>Notes</label>

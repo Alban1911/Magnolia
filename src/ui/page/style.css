@@ -189,7 +189,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 0.9rem; height: 0.
 #patcherBtnText { overflow: hidden; text-overflow: ellipsis; }
 /* A narrow window: icons only. */
 @media (max-width: 880px) {
-  .actions .label { display: none; }
+  .actions .label, .brand h1 { display: none; }
   .actions .btn:has(.label) { width: 2.1rem; padding: 0; flex-shrink: 0; }
 }
 
@@ -530,7 +530,6 @@ summary { cursor: pointer; }
   box-shadow: 0 0 0 2px var(--primary), 0 6px 20px -4px rgba(228, 131, 159, 0.26);
   border-color: var(--primary);
 }
-
 .card-preview {
   position: relative;
   aspect-ratio: 1 / 1;
@@ -768,35 +767,101 @@ summary { cursor: pointer; }
   flex-shrink: 0;
 }
 
-/* Switch */
+/* Switch: the thumb is as far from each side as from the top */
 .switch {
-  position: relative;
+  display: inline-flex;
+  align-items: center;
   width: 2.25rem;
   height: 1.25rem;
+  padding: 0.125rem;
+  border: none;
   border-radius: 999px;
-  border: 1px solid transparent;
   background: var(--input);
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 0.15s;
-  padding: 0;
-}
-.switch[aria-checked="true"] {
-  background: var(--primary);
 }
 .switch-thumb {
-  display: block;
+  position: relative;
   width: 1rem;
   height: 1rem;
   border-radius: 999px;
   background: var(--background);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transform: translateX(0.1rem);
   transition: transform 0.15s;
 }
-.switch[aria-checked="true"] .switch-thumb {
-  transform: translateX(1.06rem);
+[aria-checked="true"].switch, [aria-checked="true"] > .switch { background: var(--primary); }
+[aria-checked="true"] > .switch-thumb, [aria-checked="true"] > .switch > .switch-thumb { transform: translateX(1rem); }
+.switch:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Champ Select, beside the name of the app: its text belongs to the switch */
+.offer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  height: 2.1rem;
+  margin-left: 0.35rem;
+  padding: 0 0.5rem 0 1rem;
+  border: 0 solid var(--border);
+  border-left-width: 1px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s;
 }
+.offer:hover, .offer[aria-checked="true"] { color: var(--foreground); }
+.offer:focus-visible { outline: none; }
+.offer:focus-visible .switch { outline: 2px solid var(--ring); outline-offset: 2px; }
+.offer.waiting > .switch { background: var(--warn); }
+.offer:disabled { opacity: 0.5; cursor: not-allowed; }
+.offer[aria-busy="true"] { opacity: 1; cursor: progress; }
+.offer[aria-busy="true"] .switch-thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0.1875rem;
+  box-sizing: border-box;
+  border: 2px solid var(--primary);
+  border-right-color: transparent;
+  border-radius: 999px;
+  animation: spin 0.8s linear infinite;
+}
+@media (max-width: 880px) { .offer { margin-left: -0.3rem; padding: 0 0 0 0.65rem; } }
+
+/* When a skin is in the game, with Champ Select on: on its picture */
+.modes {
+  position: absolute;
+  left: 50%;
+  bottom: 0.55rem;
+  transform: translateX(-50%);
+  display: flex;
+  padding: 0.15rem;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--background) 92%, transparent);
+  backdrop-filter: blur(10px);
+}
+.modes label {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5rem;
+  padding: 0 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+.modes input { position: absolute; opacity: 0; pointer-events: none; }
+.modes label:hover { color: var(--foreground); }
+.modes label:active { background: var(--accent); }
+.modes label:has(:checked) { background: var(--primary); color: var(--primary-foreground); }
+.modes label:has([value="off"]:checked) { background: var(--input); color: var(--foreground); }
+.modes label:has(:focus-visible) { outline: 2px solid var(--ring); outline-offset: 1px; }
 
 /* Empty state */
 .empty {
@@ -962,3 +1027,89 @@ summary { cursor: pointer; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 0.9s linear infinite; }
+
+.carousel-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 1.35rem;
+  padding: 0 0.48rem;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.carousel-pill.picked {
+  border-color: color-mix(in oklch, var(--primary) 55%, transparent);
+  background: color-mix(in oklch, var(--primary) 16%, transparent);
+  color: var(--primary);
+}
+.carousel-pill-slot:empty { display: none; }
+
+#modForm.modal-wide {
+  max-width: 34rem;
+}
+
+.art-grid {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: 0.75rem;
+  margin-top: 0.35rem;
+}
+.art-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.art-preview {
+  width: 100%;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.art-preview-bg {
+  aspect-ratio: 16 / 9;
+}
+.art-preview-tile {
+  aspect-ratio: 1 / 1;
+  max-height: 9.6rem;
+  margin: 0 auto;
+}
+.art-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  -webkit-user-drag: none;
+}
+.art-preview img[hidden], .art-empty[hidden] { display: none; }
+.art-empty {
+  padding: 0.75rem;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  line-height: 1.35;
+}
+.art-slot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+.art-slot-name {
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.art-slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}

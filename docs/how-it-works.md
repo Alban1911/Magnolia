@@ -104,7 +104,8 @@ file, stops the installation.
   every BIN of the game has, once per patch, and edits each BIN that has one of them.
 - **Files only scripts name.** Compiled Lua scripts name some icons, and nothing can be rewritten there. Such a texture
   stays at its own path: when it doesn't fit its slot, it is encoded again at the size of the game's own, with as little
-  loss as needed.
+  loss as needed. When a BIN names it too, as for an ability that is also a buff, the BIN gets the texture as it is from
+  another slot, and only the scripts get the one that fits.
 - **Custom-named WADs.** Some `.fantome` mods name their WAD folders after the mod (such as `VO.wad.client` or a
   creator-tagged name) instead of the game's own WAD. Magnolia matches any unrecognized WAD folder to the installed WAD
   with the most overlapping file paths in memory, without changing the mod file.
@@ -160,6 +161,23 @@ fails, the mods from before are put back. The order in which mods are turned on 
 When the room runs out, quality is lowered in as few mods as possible, starting with one that is lowered already. A mod
 turned off is taken out alone: the others stay as they are, unless one of them can now look clearly better.
 
+## Names on the loading screen
+
+The game takes the name of a skin from its texts, one file for all of them (`lol.stringtable`, 24 MB). For the base skin
+that is the name of the champion, which the chat shows too. So Magnolia changes two things:
+
+- **The texts.** The name of each skin that is in the game goes into one slot all mods share, and comes out with them.
+  Compressing this file so that it fits takes some ten seconds, so that is done once per version of the game, in the
+  background and not during a match, with an uncompressed piece left open for the names. Writing a name only fills that
+  piece. The texts for other skins stay as they are. Room is won by storing a text that another one ends with only once.
+- **The record of the champion**, for a base skin. It names the text the chat shows. It gets one of its own, which Magnolia
+  adds with the name the champion had. The record doesn't fit its slot then, and goes where other files that don't fit go.
+
+A name never costs anything else: a skin goes in without it when the texts aren't ready yet, when another mod changes the
+same file, or when there is no room, and its notes say so. A mod that changes several champions is no skin, and gives no
+name. A mod that brings the texts of the game itself keeps them. A base skin that was picked in champion select before the
+texts were ready stays without its name until it goes in again.
+
 ## Writing and restoring
 
 Each part is written in this order:
@@ -187,3 +205,38 @@ Only one Magnolia runs at a time. A copy with its own state folder refuses a gam
 written while a match is open.
 
 The window is a page served by Magnolia itself. Only this computer can reach it, and other web pages can't use it.
+
+## Champion select
+
+Optional, and the only part that runs in a program of Riot: the League client, which is a web page in a browser of its own
+(CEF). Never in the game.
+
+**Getting in.** Windows can start another program in place of one (*Image File Execution Options*). While Magnolia is open,
+that is `magnolia_client.dll` for `LeagueClientUx.exe`: it starts the client, and loads itself into it and into the processes
+that show its pages. Changing that setting takes an administrator. A second Magnolia with those rights does only this: it
+registers the DLL beside it, and takes it out when the first one ends, also after a crash. After a power cut the entry stays;
+without a running Magnolia the DLL then starts the client and does nothing else.
+
+**Getting out.** A client that is open starts its window again to get the DLL, and to get rid of it when Magnolia closes, or
+to get the one of a newer Magnolia. Before, Magnolia asks the client what the player is at, and waits while that is a queue,
+a champion select or a match. After a crash of Magnolia the DLL stays in the client until that closes, and does nothing.
+
+**In the client.** The DLL replaces addresses in the import tables of the client, no code. It adds a script to the page of
+the client, and answers that page under `https://magnolia`: the list of skins, their pictures, and the questions it hands to
+Magnolia through a named pipe.
+
+**Picking.** A custom skin gets a number Riot does not use (`champion * 1000 + 900` and up). The client shows it like its own.
+When the player picks it, the script asks Riot's server for the official skin it replaces instead, one the player owns, so the
+server never hears of a custom number. Magnolia installs the skin meanwhile. A pick that comes too late, or can't be
+installed, falls back to the official skin. Nothing is written into the champion select; Magnolia says why.
+
+**Always on.** What does not depend on a pick, skins set to *Always* and all other mods, goes in as soon as *Champ Select* is
+on: the patcher starts by itself, and again with Magnolia. If the League client is not open yet, it waits for that, as after
+a check of the Riot client; and for the end of a match.
+
+**Ready before the pick.** Only with *Champ Select* on. The client itself waits half a second before it selects a skin; the script tells Magnolia as soon
+as one stays in the centre. And most of the work is done by then: when the player has or hovers a champion, Magnolia reads
+and plans its custom skins one after the other, and keeps the finished bytes in memory (768 MB at most) and the containers in
+`ahead` in the state folder (about 1 GB at most). No game file changes for that. A pick then only makes the backups and
+writes. What was made ready is used when nothing it depends on changed: the game, the mods that are on and their files, the
+settings, and the mods already in the game. Else the pick is planned as usual, and is too late sooner. All of it is gone when champion select is over.

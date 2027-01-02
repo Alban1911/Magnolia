@@ -334,15 +334,7 @@ impl Stage {
     }
 
     pub(super) fn desc(&self, m: &str) -> ModDescriptor {
-        ModDescriptor {
-            id: m.into(),
-            name: m.into(),
-            mod_path: self.mod_path(m),
-            reduction: 0,
-            lossless: false,
-            without: Vec::new(),
-            under: Vec::new(),
-        }
+        ModDescriptor { id: m.into(), name: m.into(), mod_path: self.mod_path(m), ..ModDescriptor::default() }
     }
 
     pub(super) fn index(&self) -> GameIndex {

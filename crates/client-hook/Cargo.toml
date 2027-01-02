@@ -1,0 +1,15 @@
+[package]
+name = "magnolia-client"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "LeagueClientUx CEF 108 bridge for Magnolia's Champ Select skin carousel"
+license = "MIT"
+publish = false
+
+[lib]
+name = "magnolia_client"
+crate-type = ["cdylib"]
+
+[dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh64"] }

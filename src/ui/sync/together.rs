@@ -24,7 +24,7 @@ pub(super) struct Want {
 }
 
 impl Want {
-    fn mods(&self) -> impl Iterator<Item = &LibraryMod> {
+    pub(super) fn mods(&self) -> impl Iterator<Item = &LibraryMod> {
         std::iter::once(&self.m).chain(&self.under)
     }
 }
@@ -103,11 +103,12 @@ impl Sync<'_> {
             mod_path: PathBuf::from(&m.mod_path),
             // They need no less room than each of them.
             reduction: parts.iter().map(|w| w.c.reduction).max().unwrap_or(0),
-            lossless: !self.settings.allow_reduced_textures,
+            lossless: !self.game.settings.allow_reduced_textures,
             without,
             under: under.iter().map(|m| PathBuf::from(&m.mod_path)).collect(),
+            named: None,
         };
-        let c = lowest_step(&joined, max_reduction(self.settings), |d| {
+        let c = lowest_step(&joined, max_reduction(self.game.settings), |d| {
             let c = self.at(d)?;
             check_sizes(std::slice::from_ref(&c), &self.env).map(|()| c)
         })?;
@@ -148,7 +149,7 @@ impl Sync<'_> {
     /// Refuses `stack` when its files have no room by size, not even at the lowest quality allowed.
     fn check_room(&self, stack: &[&Want]) -> Result<()> {
         let as_is: Vec<ModConditions> = stack.iter().map(|w| w.c.clone()).collect();
-        let max = max_reduction(self.settings);
+        let max = max_reduction(self.game.settings);
         match check_sizes(&as_is, &self.env) {
             Err(e) if max > 0 && is_size_refusal(&e) => {
                 let least = |w: &&Want| self.at(&ModDescriptor { reduction: max, ..w.c.descriptor() });

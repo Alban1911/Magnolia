@@ -65,6 +65,7 @@ unsafe extern "system" fn on_message(
         }
         WM_ENDSESSION => {
             if wparam != 0 {
+                app.leave_champ_select();
                 if app.has_to_stop() {
                     log::info("Windows closes: stopping the patcher first");
                     // Windows does not wait for a program without a visible window.

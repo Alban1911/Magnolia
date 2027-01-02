@@ -432,6 +432,7 @@ fn self_check(index: &GameIndex, plan: &OverridePlan, asg: Option<&SlotAssignmen
             bins.push((f.label.clone(), data));
         }
     }
+    written.extend(plan.copies.iter().map(|f| (f.path_hash, &*f.data)));
     let set = FinalSet {
         index,
         replaced: view.replaced(),

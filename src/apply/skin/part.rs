@@ -33,13 +33,14 @@ pub(crate) struct SkinPart<'e> {
 
 impl<'e> SkinPart<'e> {
     /// Analyze the skins of `champion`. `loaded` must hold exactly the part's entries
-    /// (`asset::skin_claim`). Fails with an `UNHANDLED:` error when the part has files it must place but
+    /// (`asset::skin_claim`). `lossless`: see `ModDescriptor::lossless`. Fails with an `UNHANDLED:` error when the part has files it must place but
     /// cannot.
     pub(crate) fn new(
         loaded: &'e LoadedMod,
         champion: &str,
         index: &'e GameIndex,
         live: &'e LiveEnv<'e>,
+        lossless: bool,
     ) -> Result<SkinPart<'e>> {
         let champion = champion.to_ascii_lowercase();
         let locale = client_locale(index, &live.locale);
@@ -51,7 +52,7 @@ impl<'e> SkinPart<'e> {
                 &items
             ));
         }
-        let items = SkinItems::new(&PlanInput { an: &an, loaded, index, live })?;
+        let items = SkinItems::new(&PlanInput { an: &an, loaded, index, live }, lossless)?;
         Ok(SkinPart { loaded, index, live, items, notes: an.notes(), who: an.who(), an })
     }
 }
@@ -67,6 +68,10 @@ impl SkinPart<'_> {
 }
 
 impl PartPlanner for SkinPart<'_> {
+    fn quality_matters(&self) -> bool {
+        self.items.quality_matters
+    }
+
     fn plan<'p>(&'p self, view: &PoolView<'p>) -> Result<PlannedPart<'p>> {
         let (an, loaded, who) = (&self.an, self.loaded, &self.who);
         let mut plan = self.place(view)?;

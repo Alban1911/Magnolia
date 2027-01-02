@@ -2,15 +2,18 @@
 //! portraits of the champions.
 
 use super::state::SharedApp;
+use crate::art::{self, RgbImage};
 use crate::files::norm_path;
 use crate::formats::mod_reader::LoadedMod;
 use crate::formats::propbin::{decode_object, BinValue, PropBin};
 use crate::formats::textures::tex_or_dds_to_png;
 use crate::planning::asset::extract_bin_references;
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use xxhash_rust::xxh64::xxh64;
@@ -30,7 +33,7 @@ const ICON_AVATAR: u32 = 0x089A_FF69;
 /// author's picture.
 pub(super) fn extract_mod_preview(loaded: &LoadedMod, skin: bool) -> Option<Picture> {
     if !skin {
-        return loaded.thumbnail.clone();
+        return loaded.thumbnail.clone().or_else(|| loaded.background.clone());
     }
     let textures = Textures::of(loaded);
     let named = Named::in_mod(loaded);
@@ -39,6 +42,7 @@ pub(super) fn extract_mod_preview(loaded: &LoadedMod, skin: bool) -> Option<Pict
         .or_else(|| textures.first(&named.loadscreens))
         .or_else(|| loadscreen_by_size(loaded))
         .or_else(|| loaded.thumbnail.clone())
+        .or_else(|| loaded.background.clone())
         .or_else(|| textures.first(&named.typed_icons))
         .or_else(|| textures.first(&named.icons))
 }
@@ -236,6 +240,80 @@ pub(super) fn thumbnail(app: &SharedApp, id: &str) -> Option<(&'static str, Vec<
     Some(("image/jpeg", champion_splash(app, &champion?, skin_id)?))
 }
 
+/// Raw RGB sources extracted from a skin mod for Champ Select art generation:
+/// `(background_source, optional_dedicated_hud_icon)`.
+///
+/// Priority for `background_source`:
+/// 1. `META/background.*` (`_meta_/background.*` in `.modpkg`, `.png` preferred)
+/// 2. `META/image.*` (`_meta_/image.*` in `.modpkg`, `.png` preferred)
+/// 3. In-WAD splashart / loading screen (`typed_loadscreens`, `loadscreens`, or size-matched)
+pub(super) fn extract_champ_select_sources(loaded: &LoadedMod) -> (Option<RgbImage>, Option<RgbImage>) {
+    let textures = Textures::of(loaded);
+    let named = Named::in_mod(loaded);
+    let decode_first = |paths: &[String]| -> Option<RgbImage> {
+        let get = |path: &str| textures.0.get(&xxh64(path.as_bytes(), 0)).copied();
+        paths.iter().find_map(|path| {
+            let path = norm_path(path);
+            let swapped = || match path.strip_suffix(".dds") {
+                Some(stem) => get(&format!("{stem}.tex")),
+                None => get(&format!("{}.dds", path.strip_suffix(".tex")?)),
+            };
+            art::decode_to_rgb(get(&path).or_else(swapped)?).ok()
+        })
+    };
+    let loadscreen_sized = || -> Option<RgbImage> {
+        let mut candidates: Vec<(bool, u32, &[u8])> = Vec::new();
+        for e in &loaded.entries {
+            let Some((w, h)) = texture_size(&e.data) else { continue };
+            let exact = matches!((w, h), (308, 560) | (616, 1120) | (924, 1680));
+            let close = !w.is_power_of_two()
+                && !h.is_power_of_two()
+                && (280..=1000).contains(&w)
+                && (480..=1800).contains(&h)
+                && h * 10 >= w * 15;
+            if exact || close {
+                candidates.push((!exact, w * h, &e.data));
+            }
+        }
+        candidates.sort_by_key(|&(other, area, _)| (other, std::cmp::Reverse(area)));
+        candidates.into_iter().find_map(|(_, _, data)| art::decode_to_rgb(data).ok())
+    };
+    let bg = loaded
+        .background
+        .as_ref()
+        .and_then(|(_, b)| art::decode_to_rgb(b).ok())
+        .or_else(|| loaded.thumbnail.as_ref().and_then(|(_, b)| art::decode_to_rgb(b).ok()))
+        .or_else(|| decode_first(&named.typed_loadscreens))
+        .or_else(|| decode_first(&named.loadscreens))
+        .or_else(loadscreen_sized);
+    let icon = decode_first(&named.typed_icons).or_else(|| decode_first(&named.icons));
+    (bg, icon)
+}
+
+/// Riot's numbers of the `champions` (lower-case names) it knows, like 103 of `ahri`. Remembered between starts.
+pub(super) fn champion_numbers<'c>(
+    app: &SharedApp,
+    champions: impl Iterator<Item = &'c str> + Clone,
+) -> HashMap<String, i64> {
+    let cache = app.ddragon_ids_cache_path();
+    let known: HashMap<String, i64> =
+        fs::read_to_string(&cache).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    if champions.clone().all(|c| known.contains_key(c)) {
+        return known;
+    }
+    let Some((names, numbers)) = fetch_champion_maps() else { return known };
+    remember(&app.ddragon_cache_path(), &names);
+    remember(&cache, &numbers);
+    numbers
+}
+
+fn remember<T: Serialize>(path: &Path, map: &HashMap<String, T>) {
+    let _ = path.parent().map(fs::create_dir_all);
+    if let Ok(json) = serde_json::to_string_pretty(map) {
+        let _ = fs::write(path, json);
+    }
+}
+
 /// The official portrait (JPEG) of a champion the library has a mod for.
 pub(super) fn portrait(app: &SharedApp, champion: &str) -> Option<Vec<u8>> {
     if !app.mods.lock().unwrap().iter().any(|m| m.champion.as_deref() == Some(champion)) {
@@ -270,22 +348,35 @@ fn data_dragon(path: &str) -> Option<Vec<u8>> {
 }
 
 /// The champions of the current patch by lower-case name, from Riot's Data Dragon: `"monkeyking"` and
-/// `"wukong"` are both `"MonkeyKing"`.
-fn fetch_champion_ids() -> Option<HashMap<String, String>> {
+/// `"wukong"` are both `"MonkeyKing"` / `62`.
+fn fetch_champion_maps() -> Option<(HashMap<String, String>, HashMap<String, i64>)> {
     let get = |path: &str| -> Option<Value> { serde_json::from_slice(&data_dragon(path)?).ok() };
     let versions = get("api/versions.json")?;
     let latest = versions.get(0)?.as_str()?;
     let champions = get(&format!("cdn/{latest}/data/en_US/champion.json"))?;
-    let mut ids = HashMap::new();
+    let mut slugs = HashMap::new();
+    let mut nums = HashMap::new();
     for (id, info) in champions.get("data")?.as_object()? {
-        ids.insert(id.to_ascii_lowercase(), id.clone());
+        let lower_id = id.to_ascii_lowercase();
+        let num = info.get("key").and_then(Value::as_str).and_then(|k| k.parse::<i64>().ok());
+        slugs.insert(lower_id.clone(), id.clone());
+        if let Some(n) = num {
+            nums.insert(lower_id, n);
+        }
         if let Some(name) = info.get("name").and_then(Value::as_str) {
             let name: String =
                 name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-            ids.entry(name).or_insert_with(|| id.clone());
+            slugs.entry(name.clone()).or_insert_with(|| id.clone());
+            if let Some(n) = num {
+                nums.entry(name).or_insert(n);
+            }
         }
     }
-    Some(ids)
+    Some((slugs, nums))
+}
+
+fn fetch_champion_ids() -> Option<HashMap<String, String>> {
+    fetch_champion_maps().map(|(slugs, _)| slugs)
 }
 
 /// How Data Dragon spells a champion, remembered between starts.
@@ -298,10 +389,7 @@ fn champion_id(app: &SharedApp, champion: &str) -> String {
         return id.clone();
     }
     if let Some(ids) = fetch_champion_ids() {
-        let _ = fs::create_dir_all(cache.parent().unwrap_or(&app.state_dir));
-        if let Ok(json) = serde_json::to_string_pretty(&ids) {
-            let _ = fs::write(&cache, json);
-        }
+        remember(&cache, &ids);
         if let Some(id) = ids.get(&champion) {
             return id.clone();
         }
@@ -333,4 +421,76 @@ fn official_picture(app: &SharedApp, file: &str, pictures: &[String]) -> Option<
             bytes
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::mod_reader::{ModEntry, ModMetadata};
+    use crate::formats::wad::path_hash;
+
+    fn solid_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let mut img = RgbImage::new(w, h);
+        img.data.as_chunks_mut().0.fill(rgb);
+        img.encode_png().unwrap()
+    }
+
+    fn solid_tex_rgba8(w: u16, h: u16, bgra: [u8; 4]) -> Vec<u8> {
+        // Minimal uncompressed BGRA8 TEX\0 header (12 bytes): magic, w, h, 1, format=20 (BGRA8), res=0, flags=0
+        let mut out = Vec::with_capacity(12 + w as usize * h as usize * 4);
+        out.extend_from_slice(b"TEX\0");
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        out.extend_from_slice(&[1, 20, 0, 0]);
+        for _ in 0..(w as usize * h as usize) {
+            out.extend_from_slice(&bgra);
+        }
+        out
+    }
+
+    #[test]
+    fn champ_select_source_priority_is_background_then_image_then_splashart() {
+        let bg_png = solid_png(64, 36, [200, 10, 10]);
+        let img_png = solid_png(48, 27, [10, 200, 10]);
+        // Loadscreen texture in WAD: blue [B=200, G=10, R=10, A=255]
+        let load_path = "assets/characters/talon/skins/base/talonloadscreen_0.tex";
+        let load_tex = solid_tex_rgba8(32, 58, [200, 10, 10, 255]);
+        let entry = ModEntry {
+            wad: "talon.wad.client".into(),
+            path_hash: path_hash(load_path),
+            path_hint: Some(load_path.into()),
+            data: load_tex,
+        };
+        let mut loaded = LoadedMod {
+            archive_size: 0,
+            meta: ModMetadata {
+                format: "fantome".into(),
+                name: "t".into(),
+                author: String::new(),
+                version: String::new(),
+            },
+            entries: vec![entry],
+            game_data_yaml: None,
+            thumbnail: Some(("png".into(), img_png)),
+            background: Some(("png".into(), bg_png)),
+            ignored_files: Vec::new(),
+        };
+
+        // 1. background.png wins first (red)
+        let (src, _) = extract_champ_select_sources(&loaded);
+        let src = src.expect("background.png should decode");
+        assert_eq!((src.w, src.h, &src.data[..3]), (64, 36, &[200, 10, 10][..]));
+
+        // 2. Without background.png, image.png wins next (green)
+        loaded.background = None;
+        let (src, _) = extract_champ_select_sources(&loaded);
+        let src = src.expect("image.png should decode");
+        assert_eq!((src.w, src.h, &src.data[..3]), (48, 27, &[10, 200, 10][..]));
+
+        // 3. Without either META image, in-WAD loadscreen splashart wins (blue)
+        loaded.thumbnail = None;
+        let (src, _) = extract_champ_select_sources(&loaded);
+        let src = src.expect("loadscreen tex should decode");
+        assert_eq!((src.w, src.h, &src.data[..3]), (32, 58, &[10, 10, 200][..]));
+    }
 }

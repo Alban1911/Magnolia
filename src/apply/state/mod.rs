@@ -4,9 +4,10 @@
 //!   by `apply::{skin, map, ui, shaders, generic}`);
 //! - `applier`: [`Applier`] writes planned mods, part by part (`write_part`), or in a dry run to copies, for
 //!   the developer examples and the tests (`dry_run`);
-//! - `backup`, `container`: the backups made first, and the files written;
+//! - `backup`, `container`: the backups made first, and the files written (`built_ahead`: some of them before);
 //! - `restore`, `remove`: writing the backups back, for all mods or one;
 //! - `schema`: the persisted state (`active_state.json`), with the `directives` each mod was applied with;
+//! - `names`: the names shown for the skins that are applied, one slot for all of them;
 //! - `query`: what the app asks about it;
 //! - `index`: the install read as if no mod was applied.
 
@@ -17,11 +18,13 @@ use std::collections::HashSet;
 
 mod applier;
 mod backup;
+mod built_ahead;
 mod container;
 mod directives;
 mod dry_run;
 mod index;
 mod league;
+mod names;
 mod part;
 mod query;
 mod remove;
@@ -32,6 +35,7 @@ mod write_part;
 pub use applier::ApplyOutcome;
 pub(crate) use applier::{use_synth_cache, Applier};
 use backup::{backup_patched_slots, backup_replaced_wad, commit_state, swap_in_built_wads, BuiltMount};
+pub(crate) use built_ahead::{build_ahead, forget_built_ahead, not_built, Shelf};
 use container::{
     copy_to_new, read_slot_chunk, sha256_file_patched, slot_bytes, write_slots_in_place, write_stock_slot_patches,
     StateDirs,
@@ -42,7 +46,8 @@ pub use directives::{ApplyDirectives, ModDirectives, PartDirectives};
 use index::other_game_dir;
 pub use index::stock_index;
 pub(crate) use index::{applied_to_other_game_dir, pristine_index};
-pub(crate) use league::{is_league_running, league_client};
+pub(crate) use league::{find_processes, is_league_running, league_client, loaded_at};
+pub(crate) use names::{hide_names, show_names, shown_names};
 pub use part::PartRequirements;
 pub(crate) use part::{
     container_warnings, container_writes, view_tocs, ContainerPayload, PartPlanner, PlannedPart, PreparedPart,
